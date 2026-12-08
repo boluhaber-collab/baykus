@@ -67,9 +67,102 @@ function Get-BaykusPython {
     (Join-Path $Root 'venv\Scripts\python.exe')
   )
   foreach ($p in $paths) {
-    if (Test-Path -LiteralPath $p) { return $p }
+    # Sadece dosya var mi degil, gercekten calisiyor mu: eski PC'den kopyalanan .venv
+    # olmayan bir Python yolunu gosterir ve "did not find executable" ile hemen kapanir.
+    if ((Test-Path -LiteralPath $p) -and (Test-BaykusPythonExe $p)) { return $p }
+  }
+  $venvDir = Join-Path $Root 'apps\api\.venv'
+  if (Test-Path -LiteralPath (Join-Path $venvDir 'Scripts\python.exe')) {
+    $rep = Repair-BaykusVenv
+    $venvPy = Join-Path $venvDir 'Scripts\python.exe'
+    if ($rep.ok -and (Test-BaykusPythonExe $venvPy)) { return $venvPy }
   }
   return (Resolve-BaykusSystemPython)
+}
+
+function Get-BaykusVenvHome([string]$VenvDir) {
+  # pyvenv.cfg "home" = bu .venv'i olusturan Python'un klasoru. Baska PC'den kopyalanan
+  # .venv eski PC'nin Python yolunu gosterir; o yol yoksa .venv\Scripts\python.exe calismaz.
+  $cfg = Join-Path $VenvDir 'pyvenv.cfg'
+  if (-not (Test-Path -LiteralPath $cfg)) { return $null }
+  try {
+    foreach ($line in (Get-Content -LiteralPath $cfg -ErrorAction Stop)) {
+      if ($line -match '^\s*home\s*=\s*(.+?)\s*$') { return $Matches[1] }
+    }
+  } catch { }
+  return $null
+}
+
+function Get-BaykusFreeVenvName([string]$ApiDir, [string]$Prefix) {
+  $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+  $name = "${Prefix}_$stamp"
+  $i = 1
+  while (Test-Path -LiteralPath (Join-Path $ApiDir $name)) { $name = "${Prefix}_${stamp}_$i"; $i++ }
+  return $name
+}
+
+function Write-BaykusVenvLog([string]$Text) {
+  try {
+    $rt = Join-Path $Root 'runtime'
+    if (-not (Test-Path -LiteralPath $rt)) { New-Item -ItemType Directory -Force -Path $rt | Out-Null }
+    $line = '[{0}] {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Text
+    Add-Content -LiteralPath (Join-Path $rt 'venv-repair.log') -Value $line -Encoding UTF8
+  } catch { }
+}
+
+function Repair-BaykusVenv {
+  # apps\api\.venv baska bilgisayardan kopyalandiysa (eski Python yolu yok) ya da bozuksa:
+  # eski .venv SILINMEZ, .venv_eski_pc_<tarih> olarak yana alinir; sistemdeki Python ile
+  # yeni .venv kurulur ve requirements.txt yuklenir. baykus.db ve uploads'a dokunulmaz.
+  $apiDir = Join-Path $Root 'apps\api'
+  $venvDir = Join-Path $apiDir '.venv'
+  $venvPy = Join-Path $venvDir 'Scripts\python.exe'
+  if (Test-BaykusPythonExe $venvPy) { return @{ ok = $true; repaired = $false; message = '' } }
+
+  $sys = Resolve-BaykusSystemPython
+  if (-not $sys) {
+    $home = Get-BaykusVenvHome $venvDir
+    return @{ ok = $false; repaired = $false; message = "Python sanal ortami (apps\api\.venv) bu bilgisayarda calismiyor.`nKayitli Python yolu: $home`n`nBu bilgisayarda Python bulunamadi. KUR.bat dosyasini calistirin (Python'u kendisi kurar)." }
+  }
+
+  $oldName = $null
+  if (Test-Path -LiteralPath $venvDir) {
+    $oldName = Get-BaykusFreeVenvName $apiDir '.venv_eski_pc'
+    try {
+      Rename-Item -LiteralPath $venvDir -NewName $oldName -ErrorAction Stop
+    } catch {
+      return @{ ok = $false; repaired = $false; message = "Bozuk .venv yana alinamadi: $($_.Exception.Message)" }
+    }
+  }
+
+  $prev = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    & $sys -m venv $venvDir 2>&1 | Out-Null
+    if (-not (Test-BaykusPythonExe $venvPy)) { throw 'Yeni .venv olusturulamadi.' }
+    $req = Join-Path $apiDir 'requirements.txt'
+    if (Test-Path -LiteralPath $req) {
+      & $venvPy -m pip install -r $req --disable-pip-version-check --timeout 60 --no-warn-script-location 2>&1 | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw 'pip install basarisiz (internet baglantisini kontrol edin).' }
+    }
+    & $venvPy -c "import uvicorn, fastapi, sqlalchemy" 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'API paketleri yuklenemedi.' }
+  } catch {
+    # basarisiz: yeni (yarim) .venv'i yana al, eski .venv'i geri koy
+    $ErrorActionPreference = $prev
+    if (Test-Path -LiteralPath $venvDir) {
+      try { Rename-Item -LiteralPath $venvDir -NewName (Get-BaykusFreeVenvName $apiDir '.venv_kurulamadi') -ErrorAction Stop } catch { }
+    }
+    if ($oldName -and -not (Test-Path -LiteralPath $venvDir)) {
+      try { Rename-Item -LiteralPath (Join-Path $apiDir $oldName) -NewName '.venv' -ErrorAction Stop } catch { }
+    }
+    Write-BaykusVenvLog "onarim basarisiz: $($_.Exception.Message)"
+    return @{ ok = $false; repaired = $false; message = "Python ortami onarilamadi: $($_.Exception.Message)" }
+  } finally {
+    $ErrorActionPreference = $prev
+  }
+  Write-BaykusVenvLog "apps\api\.venv yeniden kuruldu (sistem Python: $sys); eski klasor: $oldName"
+  return @{ ok = $true; repaired = $true; message = '' }
 }
 
 function Get-BaykusNode {
@@ -228,7 +321,7 @@ function Start-BaykusServices {
   $py = Get-BaykusPython
   if (-not $py) {
     [System.Windows.Forms.MessageBox]::Show(
-      "Python bulunamadi.`nSira: runtime\python -> .venv -> sistem (py -3 / python).`nSade pakette once Kurulum; veya Masaustu\baykus kullanin.",
+      "Calisan bir Python bulunamadi.`nSira: runtime\python -> apps\api\.venv -> sistem (py -3 / python).`n`nBaska bilgisayardan kopyalanan .venv eski Python yolunu gosterebilir.`nCozum: KUR.bat dosyasini calistirin.",
       'Baykus', 'OK', 'Error') | Out-Null
     return
   }
@@ -250,8 +343,14 @@ function Start-BaykusServices {
 
   if (-not (Test-PortUp 8000)) {
     $apiDir = Join-Path $Root 'apps\api'
-    $script:ApiProc = Start-HiddenProcess -FileName $py `
-      -Arguments '-m uvicorn app.main:app --host 127.0.0.1 --port 8000' `
+    # API cikti/hatalari runtime\api-panel.log dosyasina yazilir (sorun aramak icin).
+    $apiLog = Join-Path $Root 'runtime\api-panel.log'
+    try {
+      if (-not (Test-Path -LiteralPath (Join-Path $Root 'runtime'))) { New-Item -ItemType Directory -Force -Path (Join-Path $Root 'runtime') | Out-Null }
+      Add-Content -LiteralPath $apiLog -Value ('[{0}] API baslatiliyor: {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $py) -Encoding UTF8
+    } catch { }
+    $script:ApiProc = Start-HiddenProcess -FileName $env:ComSpec `
+      -Arguments ('/d /s /c ""{0}" -m uvicorn app.main:app --host 127.0.0.1 --port 8000 >> "{1}" 2>&1"' -f $py, $apiLog) `
       -WorkingDirectory $apiDir `
       -EnvExtra @{
         DATABASE_URL = 'sqlite:///./baykus.db'

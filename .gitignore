@@ -47,3 +47,8 @@ apps/api/.bh_env_local
 # Large BH offline archives (keep markdown inventories; tarballs stay on disk)
 docs/archives/*.tgz
 docs/archives/bh-export-*/
+
+# Eski bilgisayardan kopyalanan / yeniden kurulan Python ortamlari (yana alinanlar)
+.venv_eski_pc*/
+.venv_kurulamadi*/
+.venv_old*/

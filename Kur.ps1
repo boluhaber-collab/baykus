@@ -57,6 +57,24 @@ if (-not (Get-Command node -ErrorAction SilentlyContinue) -and -not (Test-Path (
   }
 }
 
+function Test-VenvPython([string]$Exe) {
+  if (-not (Test-Path -LiteralPath $Exe)) { return $false }
+  try {
+    $null = & $Exe -c "import sys; raise SystemExit(0 if sys.version_info[0] >= 3 else 1)" 2>$null
+    return ($LASTEXITCODE -eq 0)
+  } catch { return $false }
+}
+
+# Baska bilgisayardan kopyalanan .venv eski Python yolunu gosterebilir: dosya vardir ama calismaz.
+# Bu durumda eski .venv silinmez, .venv_eski_pc_<tarih> olarak yana alinir ve yenisi kurulur.
+if ((Test-Path -LiteralPath $venvPy) -and -not (Test-VenvPython $venvPy)) {
+  $venvDir = Join-Path $ApiDir '.venv'
+  $oldName = '.venv_eski_pc_' + (Get-Date -Format 'yyyyMMdd_HHmmss')
+  if (-not $py) { Fail "apps\api\.venv bu bilgisayarda calismiyor (eski bilgisayarin Python yolunu gosteriyor) ve sistemde Python yok.`n`nPython 3 kurup KUR.bat'i tekrar calistirin." }
+  Say "Mevcut .venv bu bilgisayarda calismiyor; $oldName olarak yana aliniyor (silinmiyor)..."
+  Rename-Item -LiteralPath $venvDir -NewName $oldName
+}
+
 if (-not (Test-Path $venvPy)) {
   Say 'Python sanal ortamı (.venv) oluşturuluyor...'
   $exe = $py[0]; $a = @($py | Select-Object -Skip 1)

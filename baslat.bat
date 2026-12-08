@@ -34,6 +34,44 @@ if exist "runtime\python\python.exe" (
   )
 )
 
+REM --- Baska bilgisayardan kopyalanan .venv eski Python yolunu gosterebilir (dosya var ama calismaz).
+REM     Secilen Python calismiyorsa sistem Python'una gec; apps\api\.venv bozuksa yana alip yeniden kur.
+if not defined BAYKUS_PY goto :bk_py_system
+"%BAYKUS_PY%" -c "import sys" >nul 2>&1
+if not errorlevel 1 goto :bk_py_ok
+echo [UYARI] Secilen Python calismiyor: %BAYKUS_PY%
+set "BAYKUS_PY="
+
+:bk_py_system
+where py >nul 2>&1 && for /f "delims=" %%I in ('py -3 -c "import sys; print(sys.executable)" 2^>nul') do set "BAYKUS_PY=%%I"
+if defined BAYKUS_PY goto :bk_py_have_system
+where python >nul 2>&1 && for /f "delims=" %%I in ('where python') do (
+  if not defined BAYKUS_PY set "BAYKUS_PY=%%I"
+)
+:bk_py_have_system
+if not defined BAYKUS_PY (
+  echo [HATA] Calisan bir Python bulunamadi. KUR.bat dosyasini calistirin.
+  pause
+  exit /b 1
+)
+if not exist "apps\api\.venv\Scripts\python.exe" goto :bk_py_ok
+"apps\api\.venv\Scripts\python.exe" -c "import sys" >nul 2>&1
+if not errorlevel 1 (
+  set "BAYKUS_PY=%~dp0apps\api\.venv\Scripts\python.exe"
+  goto :bk_py_ok
+)
+for /f "delims=" %%T in ('powershell -NoProfile -Command "Get-Date -Format yyyyMMdd_HHmmss"') do set "BK_TS=%%T"
+echo [..] apps\api\.venv bu bilgisayarda calismiyor; .venv_eski_pc_%BK_TS% olarak yana aliniyor ^(silinmiyor^)...
+ren "apps\api\.venv" ".venv_eski_pc_%BK_TS%"
+echo [..] Python sanal ortami yeniden kuruluyor...
+"%BAYKUS_PY%" -m venv "apps\api\.venv"
+if not exist "apps\api\.venv\Scripts\python.exe" goto :bk_py_ok
+echo [..] Python paketleri kuruluyor...
+"apps\api\.venv\Scripts\python.exe" -m pip install -q -r "apps\api\requirements.txt" --disable-pip-version-check
+set "BAYKUS_PY=%~dp0apps\api\.venv\Scripts\python.exe"
+
+:bk_py_ok
+
 if exist "runtime\node\npm.cmd" (
   set "PATH=%~dp0runtime\node;%~dp0runtime\python;%~dp0runtime\python\Scripts;%PATH%"
 ) else (
