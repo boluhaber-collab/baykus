@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { BedelsizBadge } from "@/components/BedelsizToggle";
 import { useCallback, useEffect, useState } from "react";
 import { useDateSort } from "@/hooks/useDateSort";
 import SortableDateHeader from "@/components/SortableDateHeader";
@@ -135,6 +136,7 @@ export default function PurchasesPage() {
                   <Link href={`/purchases/${p.id}`} className="text-baykus-700 hover:underline">
                     {p.purchase_number}
                   </Link>
+                  {p.is_free && <BedelsizBadge className="ml-1" />}
                 </td>
                 <td className="px-4 py-3 font-mono text-xs" title={p.invoice_date ? `Fatura tarihi: ${formatTrDate(p.invoice_date)}` : undefined}>
                   {p.invoice_no || <span className="text-slate-400">—</span>}

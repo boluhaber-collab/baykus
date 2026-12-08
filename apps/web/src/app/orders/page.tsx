@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { BedelsizBadge } from "@/components/BedelsizToggle";
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import {
@@ -486,6 +487,7 @@ function OrdersNotebookInner() {
                         <Link href={`/orders/${o.id}`} className="text-baykus-primary hover:underline">
                           {o.order_number}
                         </Link>
+                        {o.is_free && <BedelsizBadge className="ml-1" />}
                       </td>
                       <td className="text-baykus-muted">
                         {o.customer_name || "—"}

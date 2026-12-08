@@ -13,6 +13,8 @@ _LINE_COLS = {
     "tax_amount": "NUMERIC(12, 2) NOT NULL DEFAULT 0",
 }
 _HEAD_COLS = {
+    # Bedelsiz (0 TL) satış
+    "is_free": "BOOLEAN NOT NULL DEFAULT 0",
     "discount_type": "VARCHAR(10) NOT NULL DEFAULT 'amount'",
     "discount_value": "NUMERIC(12, 2) NOT NULL DEFAULT 0",
     "subtotal": "NUMERIC(12, 2) NOT NULL DEFAULT 0",

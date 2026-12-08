@@ -90,6 +90,8 @@ class Purchase(Base):
         Numeric(12, 2), default=Decimal("0"), nullable=False, server_default="0"
     )
     total_amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0"))
+    # Bedelsiz (0 TL) alış: stok artar, kasa/banka/tedarikçi cari para hareketi yazılmaz
+    is_free: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", nullable=False)
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime)
     created_by_user_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL")

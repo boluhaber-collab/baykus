@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import Date, DateTime, ForeignKey, Integer, Numeric, String, Text
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, Numeric, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -118,6 +118,8 @@ class Order(Base):
     design_approved_at: Mapped[datetime | None] = mapped_column(DateTime)
     design_whatsapp_at: Mapped[datetime | None] = mapped_column(DateTime)
     delivery_date: Mapped[date | None] = mapped_column(Date)
+    # Bedelsiz (0 TL) satış: stok düşer, kasa/banka/cari para hareketi yazılmaz
+    is_free: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 

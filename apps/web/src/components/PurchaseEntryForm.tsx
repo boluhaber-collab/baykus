@@ -16,6 +16,7 @@ import { localToday } from "@/lib/dates";
 import LiveSearchSelect, { useProductSearch, useSupplierSearch } from "@/components/LiveSearchSelect";
 import SplitPaymentRows, { SplitPaymentRow, rowsSum, rowsToPayload } from "@/components/SplitPaymentRows";
 import InvoiceTotalsFooter, { KDV_RATES } from "@/components/InvoiceTotalsFooter";
+import BedelsizToggle, { useBedelsizPrices } from "@/components/BedelsizToggle";
 import {
   DiscountType,
   computeInvoice,
@@ -89,6 +90,8 @@ export default function PurchaseEntryForm({ presetSupplier = "", editId = null }
   const [legacyTax, setLegacyTax] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [bedelsiz, setBedelsiz] = useState(false);
+  const bedelsizPrices = useBedelsizPrices<Line>(lines, setLines, ["birim", "indirim"]);
 
   useEffect(() => {
     Promise.all([
@@ -108,6 +111,7 @@ export default function PurchaseEntryForm({ presetSupplier = "", editId = null }
     apiFetch<PurchaseDetail>(`/api/purchases/${editId}`)
       .then((p) => {
         setExisting(p);
+        setBedelsiz(Boolean(p.is_free));
         setSupplierId(String(p.supplier_id));
         setTarih(String(p.purchase_date).slice(0, 10));
         setFaturaNo(p.invoice_no || "");
@@ -244,7 +248,7 @@ export default function PurchaseEntryForm({ presetSupplier = "", editId = null }
         variants,
         depo: detail?.warehouse || listRow?.warehouse || "Ana Depo",
         miktar: "1",
-        birim: String(cost || ""),
+        birim: bedelsiz ? "0" : String(cost || ""),
         kdv: prev.length ? prev[prev.length - 1]!.kdv : DEFAULT_KDV,
         not: "",
         indirim: "0",
@@ -279,8 +283,8 @@ export default function PurchaseEntryForm({ presetSupplier = "", editId = null }
     }
     if (num(discValue) < 0) return setError("Genel indirim negatif olamaz.");
     if (discType === "percent" && num(discValue) > 100) return setError("Genel indirim yüzdesi 100'ü geçemez.");
-    if (odenen > toplam + 0.01) return setError("Ödenen tutar alış toplamından büyük olamaz.");
-    const payments = rowsToPayload(payRows);
+    if (!bedelsiz && odenen > toplam + 0.01) return setError("Ödenen tutar alış toplamından büyük olamaz.");
+    const payments = bedelsiz ? [] : rowsToPayload(payRows);
     for (const l of lines) {
       const r = num(l.kdv);
       if (r < 0 || r > 100) return setError(`${l.urun}: KDV oranı 0–100 arasında olmalı.`);
@@ -290,11 +294,11 @@ export default function PurchaseEntryForm({ presetSupplier = "", editId = null }
       return {
         description: [l.urun, l.secenek].filter(Boolean).join(" — ").slice(0, 255),
         quantity: qty,
-        unit_cost: num(l.birim),
-        discount_amount: Math.max(0, num(l.indirim)),
-        tax_rate: r2(num(l.kdv)),
+        unit_cost: bedelsiz ? 0 : num(l.birim),
+        discount_amount: bedelsiz ? 0 : Math.max(0, num(l.indirim)),
+        tax_rate: bedelsiz ? 0 : r2(num(l.kdv)),
         // Eski toplu KDV dağıtımı: satır tutarı elle gönderilir (genel toplam değişmesin)
-        tax_amount: legacyActive && l.legacy ? calc.lines[i]!.tax : null,
+        tax_amount: bedelsiz ? null : legacyActive && l.legacy ? calc.lines[i]!.tax : null,
         product_id: l.product_id,
         variant_id: l.variant_id,
         line_note: l.not.trim() || null,
@@ -311,6 +315,7 @@ export default function PurchaseEntryForm({ presetSupplier = "", editId = null }
           purchase_date: tarih,
           invoice_no: faturaNo.trim() || null,
           invoice_date: faturaTarihi || null,
+          is_free: bedelsiz,
           notes,
           tax_amount: tax,
           ...discountPayload,
@@ -332,6 +337,7 @@ export default function PurchaseEntryForm({ presetSupplier = "", editId = null }
             purchase_date: tarih,
             invoice_no: faturaNo.trim() || null,
             invoice_date: faturaTarihi || null,
+          is_free: bedelsiz,
             notes,
             tax_amount: tax,
             ...discountPayload,
@@ -455,6 +461,20 @@ export default function PurchaseEntryForm({ presetSupplier = "", editId = null }
             </div>
           </div>
 
+          <BedelsizToggle
+            kind="alis"
+            checked={bedelsiz}
+            onChange={(v) => {
+              bedelsizPrices.apply(v);
+              setBedelsiz(v);
+              if (v) {
+                setPayRows([]);
+                setLegacyTax(null);
+              }
+            }}
+          />
+
+          {!bedelsiz && (
           <div>
             <div className="text-xs font-medium mb-1.5">
               Kasa / Banka / Hesap · Ödeme{" "}
@@ -462,6 +482,7 @@ export default function PurchaseEntryForm({ presetSupplier = "", editId = null }
             </div>
             <SplitPaymentRows expectedTotal={toplam} mode="odeme" autoFill={false} allowPartial onChange={setPayRows} />
           </div>
+          )}
 
           <div className="bk-entry-row">
             <label className="text-xs font-medium">Cari Borç</label>
@@ -580,7 +601,7 @@ export default function PurchaseEntryForm({ presetSupplier = "", editId = null }
                       <input inputMode="decimal" className={`${numCls} w-16`} value={l.miktar} onChange={(e) => updateLine(l.key, { miktar: e.target.value })} />
                     </td>
                     <td>
-                      <input inputMode="decimal" className={`${numCls} w-20`} value={l.birim} placeholder="0,00" onChange={(e) => updateLine(l.key, { birim: e.target.value })} />
+                      <input inputMode="decimal" className={`${numCls} w-20 disabled:bg-slate-100`} value={l.birim} placeholder="0,00" disabled={bedelsiz} title={bedelsiz ? "Bedelsiz alış — fiyat 0" : undefined} onChange={(e) => updateLine(l.key, { birim: e.target.value })} />
                     </td>
                     <td>
                       <input

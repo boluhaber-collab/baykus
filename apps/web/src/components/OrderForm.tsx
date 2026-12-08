@@ -17,6 +17,7 @@ import {
 import LiveSearchSelect, { useCustomerSearch, useProductSearch } from "@/components/LiveSearchSelect";
 import { localToday } from "@/lib/dates";
 import InvoiceTotalsFooter, { KDV_RATES } from "@/components/InvoiceTotalsFooter";
+import BedelsizToggle, { useBedelsizPrices } from "@/components/BedelsizToggle";
 import { DiscountType, computeInvoice, parseNum, r2 } from "@/lib/invoiceTotals";
 
 const num = parseNum;
@@ -44,6 +45,8 @@ export type OrderFormPayload = {
   design_status: string;
   design_notes: string | null;
   deposit_amount: number;
+  /** Bedelsiz (0 TL) satış */
+  is_free?: boolean;
   /** Genel indirim: ₺ veya % (API fatura mantığıyla hesaplar) */
   discount_type: DiscountType;
   discount_value: number;
@@ -154,6 +157,7 @@ export default function OrderForm({ initial, submitLabel, onSubmit, onCancel }: 
   const [designStatus, setDesignStatus] = useState(initial?.design_status || "Bekliyor");
   const [designNotes, setDesignNotes] = useState(initial?.design_notes || "");
   const [deposit, setDeposit] = useState(String(initial?.deposit_amount ?? 0));
+  const [bedelsiz, setBedelsiz] = useState(Boolean(initial?.is_free));
   // Eski siparişler: discount_value yoksa ₺ discount_amount korunur (toplam değişmez)
   const [discType, setDiscType] = useState<DiscountType>(() =>
     initial && Number(initial.discount_value ?? 0) > 0 && initial.discount_type === "percent" ? "percent" : "amount",
@@ -166,6 +170,11 @@ export default function OrderForm({ initial, submitLabel, onSubmit, onCancel }: 
   const [lines, setLines] = useState<LineState[]>(() =>
     initial ? fromOrderLines(initial.lines) : [emptyLine()],
   );
+  const bedelsizPrices = useBedelsizPrices<LineState>(lines, setLines, [
+    "unit_price",
+    "discount_rate",
+    "discount_amount",
+  ]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -191,14 +200,14 @@ export default function OrderForm({ initial, submitLabel, onSubmit, onCancel }: 
       computeInvoice(
         lines.map((l) => ({
           qty: num(l.quantity),
-          price: num(l.unit_price),
-          discount: lineDiscountAmount(l),
+          price: bedelsiz ? 0 : num(l.unit_price),
+          discount: bedelsiz ? 0 : lineDiscountAmount(l),
           rate: num(l.tax_rate),
         })),
         discType,
         num(discValue),
       ),
-    [lines, discType, discValue],
+    [lines, discType, discValue, bedelsiz],
   );
 
   function setRateAll(value: string) {
@@ -266,7 +275,8 @@ export default function OrderForm({ initial, submitLabel, onSubmit, onCancel }: 
         channel,
         design_status: designStatus,
         design_notes: designNotes.trim() || null,
-        deposit_amount: num(deposit),
+        deposit_amount: bedelsiz ? 0 : num(deposit),
+        is_free: bedelsiz,
         discount_type: discType,
         discount_value: Math.max(0, num(discValue)),
         lines: lines
@@ -279,7 +289,7 @@ export default function OrderForm({ initial, submitLabel, onSubmit, onCancel }: 
             size: l.size.trim() || null,
             color: l.color.trim() || null,
             print_type: l.print_type.trim() || null,
-            unit_price: Math.max(0, num(l.unit_price)),
+            unit_price: bedelsiz ? 0 : Math.max(0, num(l.unit_price)),
             discount_rate: num(l.discount_rate),
             discount_amount: num(l.discount_amount),
             tax_rate: r2(num(l.tax_rate)),
@@ -378,9 +388,21 @@ export default function OrderForm({ initial, submitLabel, onSubmit, onCancel }: 
           <label className="block text-xs font-medium text-slate-600 mb-1">Tahsilat / Kapora (₺)</label>
           <input
             inputMode="decimal"
-            className={inputCls}
-            value={deposit}
+            className={`${inputCls} disabled:bg-slate-100`}
+            value={bedelsiz ? "0" : deposit}
+            disabled={bedelsiz}
             onChange={(e) => setDeposit(e.target.value)}
+          />
+        </div>
+        <div className="sm:col-span-2">
+          <BedelsizToggle
+            kind="satis"
+            checked={bedelsiz}
+            onChange={(v) => {
+              bedelsizPrices.apply(v);
+              setBedelsiz(v);
+              if (v) setDeposit("0");
+            }}
           />
         </div>
         <div>
@@ -499,8 +521,10 @@ export default function OrderForm({ initial, submitLabel, onSubmit, onCancel }: 
                 <label className="block text-[10px] text-slate-500 mb-0.5">Birim Fiyat</label>
                 <input
                   inputMode="decimal"
-                  className={inputCls}
-                  value={line.unit_price}
+                  className={`${inputCls} disabled:bg-slate-100`}
+                  value={bedelsiz ? "0" : line.unit_price}
+                  disabled={bedelsiz}
+                  title={bedelsiz ? "Bedelsiz satış — fiyat 0" : undefined}
                   onChange={(e) => updateLine(line.key, { unit_price: e.target.value })}
                 />
               </div>

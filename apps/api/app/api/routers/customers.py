@@ -743,6 +743,8 @@ def create_movement(
         order = db.get(Order, payload.order_id)
         if not order or order.customer_id != customer_id:
             raise HTTPException(status_code=400, detail="Sipariş bu müşteriye ait değil")
+        if payload.movement_type in ("payment", "deposit") and bool(getattr(order, "is_free", False)):
+            raise HTTPException(status_code=400, detail="Bedelsiz (0 TL) satışa tahsilat girilemez")
     debit, credit = _split_amount(payload.movement_type, payload.amount, payload.side)
     mov_date = payload.movement_date or date.today()
     movement = CariMovement(

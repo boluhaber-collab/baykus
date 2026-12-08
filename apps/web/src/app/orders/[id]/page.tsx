@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { BedelsizBadge } from "@/components/BedelsizToggle";
 import { useParams } from "next/navigation";
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import OrderForm, { OrderFormPayload } from "@/components/OrderForm";
@@ -355,6 +356,7 @@ export default function OrderDetailPage() {
           <h1 className="text-lg font-bold text-baykus-text leading-tight">
             {order.order_number}
             {order.customer_name ? ` | ${order.customer_name}` : ""}
+            {order.is_free && <BedelsizBadge className="ml-2" />}
           </h1>
           <p className="text-slate-500 text-sm mt-0.5">
             {order.customer_id ? (

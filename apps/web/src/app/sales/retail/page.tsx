@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { BedelsizBadge } from "@/components/BedelsizToggle";
 import { useCallback, useEffect, useState } from "react";
 import { useDateSort } from "@/hooks/useDateSort";
 import SortableDateHeader from "@/components/SortableDateHeader";
@@ -107,6 +108,7 @@ export default function RetailSalesPage() {
                   <Link href={`/orders/${o.id}`} className="text-baykus-primary hover:underline font-medium">
                     {o.order_number}
                   </Link>
+                  {o.is_free && <BedelsizBadge className="ml-1" />}
                 </td>
                 <td>{o.customer_name || "Perakende Satışlar"}</td>
                 <td className="text-xs">{o.customer_phone || "—"}</td>

@@ -111,6 +111,7 @@ def _purchase_list_item(p: Purchase) -> PurchaseListItem:
         discount_amount=p.discount_amount or Decimal("0"),
         total_amount=p.total_amount or Decimal("0"),
         notes=p.notes,
+        is_free=bool(getattr(p, "is_free", False)),
         created_at=p.created_at,
     )
 
@@ -262,6 +263,8 @@ def _apply_stock_delta(
 ) -> None:
     """Increase (confirm) or decrease (cancel/edit) stock for purchase lines."""
     direction = "increase" if increase else "decrease"
+    if _is_free(purchase) and not note_prefix.startswith("Bedelsiz"):
+        note_prefix = f"Bedelsiz {note_prefix}" if note_prefix else "Bedelsiz alış "
     for line in purchase.lines:
         qty_int = int(line.quantity)
         if qty_int <= 0:
@@ -318,6 +321,103 @@ def _apply_stock_delta(
                     created_at=stock_at,
                 )
             )
+
+
+def _purchase_stock_map(db: Session, purchase: Purchase) -> dict[tuple[int, int | None], int]:
+    """Alış satırlarının stok etkisi: (ürün, varyant|None) → adet. _apply_stock_delta ile aynı kurallar."""
+    out: dict[tuple[int, int | None], int] = {}
+    for line in purchase.lines or []:
+        qty_int = int(line.quantity or 0)
+        if qty_int <= 0:
+            continue
+        if line.variant_id:
+            variant = db.get(ProductVariant, line.variant_id)
+            if not variant:
+                continue
+            product = db.get(Product, variant.product_id)
+            if not product or product.product_type == "hizmet":
+                continue
+            key = (product.id, variant.id)
+        elif line.product_id:
+            product = db.get(Product, line.product_id)
+            if not product or product.product_type == "hizmet":
+                continue
+            if product.variants:
+                continue
+            key = (product.id, None)
+        else:
+            continue
+        out[key] = out.get(key, 0) + qty_int
+    return out
+
+
+def _apply_purchase_stock_diff(
+    db: Session,
+    purchase: Purchase,
+    user_id: int | None,
+    old_map: dict[tuple[int, int | None], int],
+    new_map: dict[tuple[int, int | None], int],
+) -> int:
+    """Onaylı alış düzenlemesinde stok farkını tek hareketle yazar (değişmeyen satır → hareket yok)."""
+    written = 0
+    stock_at = datetime.combine(purchase.purchase_date, datetime.utcnow().time())
+    label = _stock_label(purchase, "Alış düzenleme (fark) ")
+    for key in sorted(set(old_map) | set(new_map), key=lambda k: (k[0], k[1] or 0)):
+        delta = int(new_map.get(key, 0)) - int(old_map.get(key, 0))  # >0 → daha çok alındı → stok↑
+        if delta == 0:
+            continue
+        pid, vid = key
+        product = db.get(Product, pid)
+        if not product:
+            continue
+        variant = db.get(ProductVariant, vid) if vid else None
+        target = variant if variant is not None else product
+        before = int(target.stock_qty or 0)
+        after = before + delta
+        target.stock_qty = after
+        if variant is not None:
+            product.stock_qty = sum(int(v.stock_qty or 0) for v in product.variants)
+        db.add(
+            StockMovement(
+                product_id=pid,
+                variant_id=variant.id if variant else None,
+                direction="increase" if delta > 0 else "decrease",
+                quantity=abs(delta),
+                qty_before=before,
+                qty_after=after,
+                reason="purchase_edit_diff",
+                note=f"{label}{purchase.purchase_number}",
+                warehouse=product.warehouse or DEFAULT_WAREHOUSE,
+                created_by_user_id=user_id,
+                created_at=stock_at,
+            )
+        )
+        written += 1
+    return written
+
+
+def _purge_purchase_payments(db: Session, purchase: Purchase) -> None:
+    """Bu alışa bağlı tedarikçi ödeme hareketleri + kasa/banka bacakları (alış borcu hariç)."""
+    from app.models.finance import BankMovement, CashMovement
+
+    movs = (
+        db.query(SupplierMovement)
+        .filter(
+            SupplierMovement.purchase_id == purchase.id,
+            SupplierMovement.movement_type != "purchase",
+        )
+        .all()
+    )
+    for mov in movs:
+        if _is_bh_import_note(mov.note):
+            continue
+        db.query(CashMovement).filter(CashMovement.supplier_movement_id == mov.id).delete(
+            synchronize_session=False
+        )
+        db.query(BankMovement).filter(BankMovement.supplier_movement_id == mov.id).delete(
+            synchronize_session=False
+        )
+        db.delete(mov)
 
 
 def _apply_stock_increase(db: Session, purchase: Purchase, user_id: int | None) -> None:
@@ -379,6 +479,29 @@ def _clean_invoice_no(v: str | None) -> str | None:
     return v[:50] or None
 
 
+def _is_free(purchase: Purchase) -> bool:
+    return bool(getattr(purchase, "is_free", False))
+
+
+def _stock_label(purchase: Purchase, label: str) -> str:
+    """Stok hareketi not öneki — bedelsiz alışta 'Bedelsiz ' eklenir."""
+    return f"Bedelsiz {label}" if _is_free(purchase) else label
+
+
+def _zero_purchase_prices(purchase: Purchase) -> None:
+    """Bedelsiz: satır alış fiyatları / indirimler, genel indirim ve KDV 0 → genel toplam 0."""
+    for l in purchase.lines or []:
+        l.unit_cost = Decimal("0")
+        l.discount_amount = Decimal("0")
+        l.line_total = Decimal("0")
+        l.tax_amount = Decimal("0")
+    purchase.discount_value = Decimal("0")
+    purchase.discount_amount = Decimal("0")
+    purchase.subtotal = Decimal("0")
+    purchase.tax_amount = Decimal("0")
+    purchase.total_amount = Decimal("0")
+
+
 def _purchase_movement_note(purchase: Purchase) -> str:
     """Tedarikçi cari ekstre açıklaması: 'Satın alma SA-… · Fatura No …'."""
     note = f"Satın alma {purchase.purchase_number}"
@@ -435,6 +558,8 @@ def _confirm_purchase(db: Session, purchase: Purchase, user_id: int | None) -> N
     if not purchase.lines:
         raise HTTPException(status_code=400, detail="Satır olmadan onaylanamaz")
 
+    if not _is_free(purchase) and Decimal(str(purchase.total_amount or 0)) <= 0:
+        purchase.is_free = True
     _apply_stock_increase(db, purchase, user_id)
 
     total = purchase.total_amount or Decimal("0")
@@ -538,6 +663,12 @@ def create_purchase(
         legacy_tax=Decimal(str(payload.tax_amount or 0)),
     )
     purchase.lines = lines
+    # Bedelsiz: açıkça işaretlendiyse veya ürünlü alışın toplamı 0 TL ise
+    purchase.is_free = bool(getattr(payload, "is_free", False)) or (
+        bool(lines) and Decimal(str(purchase.total_amount or 0)) <= 0
+    )
+    if purchase.is_free:
+        _zero_purchase_prices(purchase)
     db.add(purchase)
     db.flush()
 
@@ -627,15 +758,13 @@ def update_purchase(
                 detail="Onaylı alışta tedarikçi değiştirilemez (güvenli düzenleme)",
             )
 
+    free_in = data.pop("is_free", None)
+    was_free = _is_free(purchase)
+    old_stock: dict[tuple[int, int | None], int] = {}
     if was_confirmed and lines_changing:
-        # Reverse stock from old lines, then rebuild + re-apply
-        _apply_stock_decrease(
-            db,
-            purchase,
-            user.id,
-            reason="purchase_edit",
-            note_label="Alış düzenleme (eski) ",
-        )
+        # Düzenlemede stok farkı tek hareketle yazılır (aşağıda) — eski satırları geri alıp
+        # yeniden girmek stok geçmişinde alışları çift gösteriyordu.
+        old_stock = _purchase_stock_map(db, purchase)
 
     if "supplier_id" in data and data["supplier_id"] is not None and not was_confirmed:
         if not db.get(Supplier, data["supplier_id"]):
@@ -677,11 +806,31 @@ def update_purchase(
 
     purchase.updated_at = datetime.utcnow()
 
+    # Bedelsiz bayrağı
+    zero_total = bool(purchase.lines) and Decimal(str(purchase.total_amount or 0)) <= 0
+    if free_in is not None:
+        purchase.is_free = bool(free_in) or zero_total
+    elif lines_changing or discount_changing:
+        purchase.is_free = zero_total
+    elif zero_total:
+        purchase.is_free = True
+    if purchase.is_free and not zero_total:
+        _zero_purchase_prices(purchase)
+
     if was_confirmed:
         if lines_changing:
-            _apply_stock_increase(db, purchase, user.id)
-            # Tag stock note reason via last movements already "Satın alma"; OK
+            db.flush()
+            _apply_purchase_stock_diff(
+                db,
+                purchase,
+                user.id,
+                old_stock,
+                _purchase_stock_map(db, purchase),
+            )
         _sync_purchase_supplier_debit(db, purchase)
+        if purchase.is_free and not was_free:
+            # Ücretli alış → bedelsiz: bu alışa bağlı tedarikçi ödemeleri (kasa/banka) geri alınır
+            _purge_purchase_payments(db, purchase)
 
     db.commit()
     return _purchase_out(_reload_purchase(db, purchase_id))

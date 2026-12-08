@@ -21,6 +21,7 @@ import SplitPaymentRows, {
 } from "@/components/SplitPaymentRows";
 import { localToday } from "@/lib/dates";
 import InvoiceTotalsFooter, { KDV_RATES } from "@/components/InvoiceTotalsFooter";
+import BedelsizToggle, { useBedelsizPrices } from "@/components/BedelsizToggle";
 import { DiscountType, computeInvoice, parseNum, r2 } from "@/lib/invoiceTotals";
 import StockDetailFilters from "@/components/StockDetailFilters";
 import {
@@ -144,8 +145,11 @@ function CreateSaleInner() {
   // (kapora yok, kasa/banka yok, cari borç, stok↓, durum Teslim Edildi).
   // Direkt satışlarda kapora 0 da satış faturasıdır (Sipariş Alındı kalmaz).
   const [veresiye, setVeresiye] = useState(mappedInitial === "kayitli");
+  const [bedelsiz, setBedelsiz] = useState(false);
   const [payRows, setPayRows] = useState<SplitPaymentRow[]>([]);
   const [lines, setLines] = useState<Line[]>([emptyLine()]);
+  const bedelsizPrices = useBedelsizPrices<Line>(lines, setLines, ["unit_price", "discount"]);
+  const bedelsizActive = bedelsiz && saleType !== "teklif";
   const [warehouses, setWarehouses] = useState<Wh[]>([]);
   const [variantPick, setVariantPick] = useState<{
     lineKey: string;
@@ -324,8 +328,8 @@ function CreateSaleInner() {
       computeInvoice(
         lines.map((l) => ({
           qty: num(l.quantity),
-          price: num(l.unit_price),
-          discount: num(l.discount),
+          price: bedelsizActive ? 0 : num(l.unit_price),
+          discount: bedelsizActive ? 0 : num(l.discount),
           // Teklifte KDV yok (teklif modeli vergisiz)
           rate: isQuoteType ? 0 : num(l.tax_rate),
         })),
@@ -391,7 +395,7 @@ function CreateSaleInner() {
         size: l.size || null,
         color: l.color || null,
         print_type: l.print_type || null,
-        unit_price: Math.max(0, num(l.unit_price)),
+        unit_price: bedelsizActive ? 0 : Math.max(0, num(l.unit_price)),
         discount_rate: 0,
         discount_amount: Math.max(0, num(l.discount)),
         tax_rate: saleType === "teklif" ? 0 : r2(Math.min(100, Math.max(0, num(l.tax_rate)))),
@@ -420,12 +424,12 @@ function CreateSaleInner() {
     try {
       const payloadLines = buildLinesPayload();
       const cid = await ensureCustomerId();
-      const amount = veresiye ? 0 : rowsSum(payRows);
-      const payments = veresiye ? [] : rowsToPayload(payRows);
-      if (!veresiye && amount > 0 && payments.length === 0) {
+      const amount = veresiye || bedelsizActive ? 0 : rowsSum(payRows);
+      const payments = veresiye || bedelsizActive ? [] : rowsToPayload(payRows);
+      if (!veresiye && !bedelsizActive && amount > 0 && payments.length === 0) {
         throw new Error("Ödeme/tahsilat için kasa/hesap seçin veya tutarı girin.");
       }
-      if (!veresiye && payments.length > 0 && Math.abs(rowsSum(payRows) - amount) > 0.02) {
+      if (!veresiye && !bedelsizActive && payments.length > 0 && Math.abs(rowsSum(payRows) - amount) > 0.02) {
         throw new Error("Ödeme satırları toplamı tutarsız.");
       }
       const isQuote = saleType === "teklif";
@@ -485,6 +489,7 @@ function CreateSaleInner() {
           discount_value: Math.max(0, num(discValue)),
           lines: payloadLines,
           payments: payments.length ? payments : undefined,
+          is_free: bedelsizActive,
         }),
       });
 
@@ -792,9 +797,11 @@ function CreateSaleInner() {
                       <td>
                         <div className="flex flex-col gap-0.5">
                           <input
-                            className={`${numCls} w-24`}
+                            className={`${numCls} w-24 disabled:bg-slate-100`}
                             inputMode="decimal"
-                            value={line.unit_price}
+                            value={bedelsizActive ? "0" : line.unit_price}
+                            disabled={bedelsizActive}
+                            title={bedelsizActive ? "Bedelsiz satış — fiyat 0" : undefined}
                             onChange={(e) => updateLine(line.key, { unit_price: e.target.value })}
                           />
                           {line.product_id && (
@@ -884,6 +891,17 @@ function CreateSaleInner() {
         {saleType !== "teklif" && (
           <fieldset className="rounded border bg-white px-3 py-3 space-y-3">
             <legend className="px-1 text-xs font-semibold">Ödeme / Tahsilat</legend>
+            <BedelsizToggle
+              kind="satis"
+              checked={bedelsiz}
+              onChange={(v) => {
+                bedelsizPrices.apply(v);
+                setBedelsiz(v);
+                if (v) setPayRows([]);
+              }}
+            />
+            {!bedelsiz && (
+            <>
             <label className="inline-flex items-center gap-2 text-xs font-medium">
               <input
                 type="checkbox"
@@ -924,6 +942,8 @@ function CreateSaleInner() {
                     : "Satış faturası · Teslim Edildi · girilen tutar tahsilat olarak kasa/banka + cariye işlenir — cari kartta ayrıca Tahsilat Al girmeyin"}
               </div>
             </div>
+            </>
+            )}
           </fieldset>
         )}
 

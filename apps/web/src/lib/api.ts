@@ -336,6 +336,8 @@ export type OrderListItem = {
   design_approved_at?: string | null;
   design_whatsapp_at?: string | null;
   notes?: string | null;
+  /** Bedelsiz (0 TL) satış — stok düşer, para hareketi yok */
+  is_free?: boolean;
   created_at: string;
   updated_at: string;
 };
@@ -833,6 +835,8 @@ export type PurchaseListItem = {
   discount_amount?: number;
   total_amount: number;
   notes?: string | null;
+  /** Bedelsiz (0 TL) alış — stok artar, para hareketi yok */
+  is_free?: boolean;
   created_at: string;
 };
 

@@ -88,6 +88,8 @@ class OrderCreate(BaseModel):
     lines: list[OrderLineCreate] = Field(default_factory=list, min_length=1)
     # Optional split deposit (BizimHesap-style); sum used as deposit when deposit_amount is 0
     payments: list[PaymentLineIn] | None = None
+    # Bedelsiz (0 TL) satış — satır fiyatları 0'a çekilir, ödeme/cari yazılmaz, stok düşer
+    is_free: bool = False
 
     @field_validator("status")
     @classmethod
@@ -122,6 +124,7 @@ class OrderUpdate(BaseModel):
     discount_type: Literal["amount", "percent"] | None = None
     discount_value: Decimal | None = Field(default=None, ge=0)
     lines: list[OrderLineCreate] | None = None
+    is_free: bool | None = None
 
     @field_validator("status")
     @classmethod
@@ -172,6 +175,7 @@ class OrderListItem(BaseModel):
     design_approved_at: datetime | None = None
     design_whatsapp_at: datetime | None = None
     notes: str | None = None
+    is_free: bool = False
     created_at: datetime
     updated_at: datetime
 

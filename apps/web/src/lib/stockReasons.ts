@@ -5,6 +5,7 @@ const LABELS: Record<string, string> = {
   sale_edit: "Satış düzenleme (fark)",
   purchase_cancel: "Alış iptali",
   purchase_edit: "Alış düzenleme (eski satır geri alındı)",
+  purchase_edit_diff: "Alış düzenleme (fark)",
   bizimhesap_import: "BizimHesap aktarımı",
   dupfix: "Çift hareket onarımı",
 };

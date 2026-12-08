@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { BedelsizBadge } from "@/components/BedelsizToggle";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { OrderListItem, apiFetch, formatMoney, statusBadgeClass } from "@/lib/api";
@@ -374,7 +375,10 @@ export default function DirektSatislarPage() {
                       {formatTrDateTime(orderSaleDate(o) || o.created_at)}
                     </td>
                     <td>{o.customer_name || "Perakende Satışlar"}</td>
-                    <td className="font-mono text-xs">{o.order_number}</td>
+                    <td className="font-mono text-xs">
+                      {o.order_number}
+                      {o.is_free && <BedelsizBadge className="ml-1" />}
+                    </td>
                     <td className="font-mono text-xs">{o.order_number}</td>
                     <td className="text-right tabular-nums font-medium">
                       {formatMoney(Number(o.total_amount))}

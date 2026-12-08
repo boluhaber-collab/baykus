@@ -53,6 +53,28 @@ def _dec(value: Decimal | float | int | None) -> Decimal:
 _Q = Decimal("0.01")
 
 
+def _is_free(order: Order) -> bool:
+    return bool(getattr(order, "is_free", False))
+
+
+def _zero_order_prices(order: Order) -> None:
+    """Bedelsiz: tüm satır birim fiyatları / indirimler ve genel indirim 0 → genel toplam 0."""
+    for l in order.lines or []:
+        l.unit_price = Decimal("0")
+        l.discount_rate = Decimal("0")
+        l.discount_amount = Decimal("0")
+        l.line_total = Decimal("0")
+        l.tax_amount = Decimal("0")
+    order.discount_value = Decimal("0")
+    order.discount_amount = Decimal("0")
+    _recompute_total(order)
+
+
+def _sale_stock_note(order: Order, label: str) -> str:
+    prefix = "Bedelsiz " if _is_free(order) else ""
+    return f"{prefix}{label} {order.order_number}"
+
+
 def _q(value: Decimal | float | int | None) -> Decimal:
     return _dec(value).quantize(_Q, rounding=ROUND_HALF_UP)
 
@@ -107,6 +129,7 @@ def _to_list_item(order: Order) -> OrderListItem:
         design_approved_at=getattr(order, "design_approved_at", None),
         design_whatsapp_at=getattr(order, "design_whatsapp_at", None),
         notes=order.notes,
+        is_free=bool(getattr(order, "is_free", False)),
         created_at=order.created_at,
         updated_at=order.updated_at,
     )
@@ -544,7 +567,7 @@ def _apply_stock_delta(
                 qty_before=before,
                 qty_after=after,
                 reason=reason,
-                note=f"{label} {order.order_number}",
+                note=_sale_stock_note(order, label),
                 warehouse=getattr(product, "warehouse", None) or "Ana Depo",
                 created_by_user_id=user.id,
                 created_at=stamp,
@@ -607,7 +630,7 @@ def _apply_sale_side_effects(
                 qty_before=before,
                 qty_after=after,
                 reason="sale",
-                note=f"Satış {order.order_number}",
+                note=_sale_stock_note(order, "Satış"),
                 warehouse=getattr(product, "warehouse", None) or "Ana Depo",
                 created_by_user_id=user.id,
                 created_at=stock_at,
@@ -675,7 +698,7 @@ def _restore_stock_on_cancel(db: Session, order: Order, user: User) -> None:
                 qty_before=before,
                 qty_after=after,
                 reason="sale_cancel",
-                note=f"İptal iade {order.order_number}",
+                note=_sale_stock_note(order, "İptal iade"),
                 warehouse=getattr(product, "warehouse", None) or "Ana Depo",
                 created_by_user_id=user.id,
             )
@@ -731,6 +754,13 @@ def create_order(
     db.add(order)
     db.flush()
     _replace_lines(order, payload.lines)
+    # Bedelsiz: açıkça işaretlendiyse (veya ürünlü satışın toplamı 0 TL ise) fiyatlar 0, ödeme yok
+    order.is_free = bool(getattr(payload, "is_free", False)) or (
+        bool(order.lines) and _dec(order.total_amount) <= 0
+    )
+    if order.is_free:
+        _zero_order_prices(order)
+        order.deposit_amount = Decimal("0")
 
     # İşlem tarihi: explicit movement_date, else delivery_date, else bugün (geçmiş/gelecek serbest)
     from datetime import date as date_cls
@@ -771,6 +801,10 @@ def create_order(
 
     # Drop any zero/empty lines; unpaid sales must not invent cash movements.
     deposit_lines = [ln for ln in (deposit_lines or []) if _dec(ln.get("amount")) > 0]
+    if order.is_free:
+        # Bedelsiz satışta tahsilat olmaz → kasa/banka/cari ödeme hareketi yok
+        deposit_lines = []
+        order.deposit_amount = Decimal("0")
     dep_paid = lines_total(deposit_lines) if deposit_lines else Decimal("0")
     if dep_paid <= 0:
         deposit_lines = []
@@ -1091,11 +1125,13 @@ def update_order(
         if clash:
             raise HTTPException(status_code=400, detail="Sipariş numarası zaten kullanılıyor")
 
+    free_in = data.pop("is_free", None)
     needs_cascade = order.status != "Sipariş İptali" and (
         lines is not None
         or bool(disc_in)
         or "customer_id" in data
         or "deposit_amount" in data
+        or free_in is not None
     )
 
     orig_customer_id = order.customer_id
@@ -1152,6 +1188,21 @@ def update_order(
     elif disc_in:
         _recompute_total(order)
 
+    # Bedelsiz bayrağı: açıkça gönderildiyse o; gönderilmediyse mevcut bayrak korunur.
+    # Ürünlü satışın toplamı 0 TL ise bedelsiz sayılır.
+    zero_total = bool(order.lines) and _dec(order.total_amount) <= 0
+    if free_in is not None:
+        order.is_free = bool(free_in) or zero_total
+    elif lines is not None or disc_in:
+        # Satır/iskonto yeniden gönderildi: toplam fiyatlara göre (0 TL → bedelsiz)
+        order.is_free = zero_total
+    elif zero_total and order.status != "Sipariş İptali":
+        order.is_free = True
+    if order.is_free and not zero_total:
+        _zero_order_prices(order)
+    if order.is_free:
+        order.deposit_amount = Decimal("0")
+
     if new_status is not None and new_status != order.status:
         old = order.status
         order.status = new_status
@@ -1171,6 +1222,10 @@ def update_order(
         db.refresh(order)
         _apply_stock_delta(db, order, user, old_stock, _stock_effect_map(db, order))
         _apply_sale_side_effects(db, order, user, mov_date=mov_date, stock=False)
+        if order.is_free:
+            # Bedelsiz: önceki tahsilatlar geri yazılmaz (ledger zaten temizlendi)
+            payment_snaps = []
+            alloc_snaps = []
         _repost_order_payments(db, order, user, payment_snaps, mov_date=mov_date)
         if alloc_snaps and order.customer_id and order.customer_id == orig_customer_id:
             from app.services.payment_allocation import reapply_allocations
@@ -1418,6 +1473,8 @@ def create_payment(
     from app.services.split_payments import lines_total, normalize_payment_lines, post_finance_lines
 
     order = _load_order(db, order_id)
+    if _is_free(order):
+        raise HTTPException(status_code=400, detail="Bedelsiz (0 TL) satışa tahsilat girilemez")
     note = payload.notes or f"Sipariş tahsilatı {order.order_number}"
     mov_date = (payload.paid_at or datetime.utcnow()).date()
     paid_at = payload.paid_at or datetime.utcnow()

@@ -50,6 +50,8 @@ class PurchaseCreate(BaseModel):
     discount_value: Decimal = Field(default=Decimal("0"), ge=0)
     lines: list[PurchaseLineIn] = Field(min_length=1)
     confirm: bool = False
+    # Bedelsiz (0 TL) alış — satır alış fiyatları 0'a çekilir, tedarikçi cari borcu yazılmaz, stok artar
+    is_free: bool = False
 
 
 class PurchaseUpdate(BaseModel):
@@ -62,6 +64,7 @@ class PurchaseUpdate(BaseModel):
     discount_type: Literal["amount", "percent"] | None = None
     discount_value: Decimal | None = Field(default=None, ge=0)
     lines: list[PurchaseLineIn] | None = None
+    is_free: bool | None = None
 
 
 class PurchaseListItem(BaseModel):
@@ -80,6 +83,7 @@ class PurchaseListItem(BaseModel):
     discount_amount: Decimal = Decimal("0")
     total_amount: Decimal
     notes: str | None = None
+    is_free: bool = False
     created_at: datetime
 
     model_config = {"from_attributes": True}

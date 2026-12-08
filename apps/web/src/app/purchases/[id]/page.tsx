@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { BedelsizBadge } from "@/components/BedelsizToggle";
 import { useParams, useRouter } from "next/navigation";
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import {
@@ -355,7 +356,10 @@ export default function PurchaseDetailPage() {
             <span className="mx-1">›</span>
             <span>Detay</span>
           </div>
-          <h1 className="text-xl font-bold text-slate-900 mt-1">{purchase.purchase_number}</h1>
+          <h1 className="text-xl font-bold text-slate-900 mt-1">
+            {purchase.purchase_number}
+            {purchase.is_free && <BedelsizBadge className="ml-2" />}
+          </h1>
           <p className="text-slate-500 text-sm mt-0.5">
             <Link
               href={`/suppliers/${purchase.supplier_id}`}

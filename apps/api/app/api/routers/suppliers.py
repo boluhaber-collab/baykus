@@ -363,6 +363,8 @@ def create_movement(
         purchase = db.get(Purchase, payload.purchase_id)
         if not purchase or purchase.supplier_id != supplier_id:
             raise HTTPException(status_code=400, detail="Satın alma bu tedarikçiye ait değil")
+        if payload.movement_type == "payment" and bool(getattr(purchase, "is_free", False)):
+            raise HTTPException(status_code=400, detail="Bedelsiz (0 TL) alışa ödeme girilemez")
     debit, credit = _split_amount(payload.movement_type, payload.amount, payload.side)
     mov_date = payload.movement_date or date.today()
     movement = SupplierMovement(

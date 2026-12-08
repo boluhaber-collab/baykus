@@ -1055,6 +1055,8 @@ def _draw_invoice_footer(
 def build_sale_invoice_pdf(order: Any, settings: dict[str, str] | None = None) -> bytes:
     """Satış belgesi PDF — satır KDV + fatura altı toplamlar (alış belgesiyle aynı düzen)."""
     title = "Satış Belgesi"
+    if getattr(order, "is_free", False):
+        title = "Satış Belgesi — BEDELSİZ"
     buf, c, width, height = _new_doc()
     settings = settings or {}
     alt = _alt_baslik_from_settings(settings, "Baykuş Baskı")
@@ -1076,7 +1078,7 @@ def build_sale_invoice_pdf(order: Any, settings: dict[str, str] | None = None) -
         ("Belge No", _s(getattr(order, "order_number", None), "—")),
         ("Tarih", _date_tr(tarih)),
         ("Müşteri", _s(getattr(customer, "name", None), "Perakende")),
-        ("Durum", _s(getattr(order, "status", None), "—")),
+        ("Durum", _s(getattr(order, "status", None), "—") + (" · BEDELSİZ" if getattr(order, "is_free", False) else "")),
         ("Ara toplam (KDV hariç)", _money(_f(getattr(order, "total_amount", 0)) - _f(getattr(order, "tax_amount", 0)))),
         ("KDV", _money(getattr(order, "tax_amount", 0))),
     ]
@@ -1154,7 +1156,10 @@ def build_purchase_pdf(purchase: Any, settings: dict[str, str] | None = None) ->
     buf, c, width, height = _new_doc()
     settings = settings or {}
     alt = _alt_baslik_from_settings(settings, "Baykuş Baskı")
-    y = pdf_modern_baslik(c, width, height, "Satın Alma Belgesi", alt, settings)
+    purchase_title = "Satın Alma Belgesi"
+    if getattr(purchase, "is_free", False):
+        purchase_title = "Satın Alma Belgesi — BEDELSİZ"
+    y = pdf_modern_baslik(c, width, height, purchase_title, alt, settings)
 
     supplier = getattr(purchase, "supplier", None)
     supplier_name = getattr(supplier, "name", None) or "—"
@@ -1164,7 +1169,7 @@ def build_purchase_pdf(purchase: Any, settings: dict[str, str] | None = None) ->
         ("Tedarikçi", _s(supplier_name)),
         ("Fatura No", _s(getattr(purchase, "invoice_no", None), "—")),
         ("Fatura Tarihi", _date_tr(getattr(purchase, "invoice_date", None)) if getattr(purchase, "invoice_date", None) else "—"),
-        ("Durum", _s(getattr(purchase, "status", None), "—")),
+        ("Durum", _s(getattr(purchase, "status", None), "—") + (" · BEDELSİZ" if getattr(purchase, "is_free", False) else "")),
         ("Ara toplam", _money(getattr(purchase, "subtotal", 0))),
         ("KDV / vergi", _money(getattr(purchase, "tax_amount", 0))),
     ]
@@ -1227,20 +1232,20 @@ def build_purchase_pdf(purchase: Any, settings: dict[str, str] | None = None) ->
         ["Ürün / Açıklama", "Miktar", "Birim", "İndirim", "KDV", "Tutar"],
         satirlar,
         oranlar=[3.6, 0.9, 1.2, 1.1, 0.8, 1.3],
-        sayfa_baslik="Satın Alma Belgesi",
+        sayfa_baslik=purchase_title,
         alt_baslik=alt,
         settings=settings,
     )
 
     y, sayfa_no = _draw_invoice_footer(
-        c, width, height, y, sayfa_no, "Satın Alma Belgesi", alt, settings,
+        c, width, height, y, sayfa_no, purchase_title, alt, settings,
         purchase, brut_toplam, satir_iskonto, kdv_oran,
     )
 
     notes = _display_note(getattr(purchase, "notes", None))
     if notes:
         font = pdf_font_ayarla()
-        y, sayfa_no = _ensure_space(c, width, height, y, 1.5 * cm, sayfa_no, "Satın Alma Belgesi", alt, settings)
+        y, sayfa_no = _ensure_space(c, width, height, y, 1.5 * cm, sayfa_no, purchase_title, alt, settings)
         c.setFont(font, 8.5)
         c.setFillColorRGB(0.25, 0.25, 0.25)
         c.drawString(1.4 * cm, y, f"Not: {notes[:120]}")

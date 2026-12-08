@@ -22,6 +22,7 @@ import InvoiceTotalsFooter, { KDV_RATES } from "@/components/InvoiceTotalsFooter
 import { DiscountType, computeInvoice, parseNum, r2 } from "@/lib/invoiceTotals";
 import LiveSearchSelect, { useProductSearch } from "@/components/LiveSearchSelect";
 import StockDetailFilters from "@/components/StockDetailFilters";
+import BedelsizToggle, { useBedelsizPrices } from "@/components/BedelsizToggle";
 import {
   EMPTY_STOCK_FILTERS,
   StockFilterState,
@@ -71,6 +72,8 @@ export default function PerakendeSatisGirPage() {
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [bedelsiz, setBedelsiz] = useState(false);
+  const bedelsizPrices = useBedelsizPrices<CartLine>(cart, setCart, ["birim_fiyat", "indirim"]);
   const savingRef = useRef(false);
   const [variantPick, setVariantPick] = useState<{
     product: Product;
@@ -121,7 +124,7 @@ export default function PerakendeSatisGirPage() {
       secenek: opts.secenek,
       depo: opts.depo,
       miktar: "1",
-      birim_fiyat: String(opts.price || 0),
+      birim_fiyat: bedelsiz ? "0" : String(opts.price || 0),
       kdv: DEFAULT_SALE_KDV,
       indirim: "0",
     };
@@ -215,20 +218,16 @@ export default function PerakendeSatisGirPage() {
       setError("Genel indirim geçersiz (yüzde 0–100, tutar negatif olamaz).");
       return;
     }
-    if (toplam <= 0) {
-      setError("Satış toplamı sıfırdan büyük olmalıdır.");
-      return;
-    }
-    const payments = rowsToPayload(payRows);
-    if (payments.length === 0 && toplam > 0) {
+    const payments = bedelsiz ? [] : rowsToPayload(payRows);
+    if (!bedelsiz && payments.length === 0 && toplam > 0) {
       setError("En az bir kasa/hesap tahsilat satırı girilmelidir.");
       return;
     }
-    if (tahsilatNum < 0 || tahsilatNum > toplam + 0.01) {
+    if (!bedelsiz && (tahsilatNum < 0 || tahsilatNum > toplam + 0.01)) {
       setError("Tahsilat, sıfır ile satış toplamı arasında olmalıdır.");
       return;
     }
-    if (payments.length > 0 && Math.abs(rowsSum(payRows) - tahsilatNum) > 0.02) {
+    if (!bedelsiz && payments.length > 0 && Math.abs(rowsSum(payRows) - tahsilatNum) > 0.02) {
       setError("Ödeme satırları toplamı tutarsız.");
       return;
     }
@@ -255,7 +254,8 @@ export default function PerakendeSatisGirPage() {
           due_date: tarih || null,
           delivery_date: tarih || localToday(),
           movement_date: tarih || localToday(),
-          deposit_amount: tahsilatNum > 0 ? tahsilatNum : 0,
+          deposit_amount: !bedelsiz && tahsilatNum > 0 ? tahsilatNum : 0,
+          is_free: bedelsiz,
           discount_type: discType,
           discount_value: Math.max(0, num(discValue)),
           lines: cart.map((l) => ({
@@ -266,7 +266,7 @@ export default function PerakendeSatisGirPage() {
             size: null,
             color: l.secenek || null,
             print_type: null,
-            unit_price: Math.max(0, num(l.birim_fiyat)),
+            unit_price: bedelsiz ? 0 : Math.max(0, num(l.birim_fiyat)),
             discount_rate: 0,
             discount_amount: Math.max(0, num(l.indirim)),
             tax_rate: r2(num(l.kdv)),
@@ -345,6 +345,17 @@ export default function PerakendeSatisGirPage() {
             </div>
           </div>
 
+          <BedelsizToggle
+            kind="satis"
+            checked={bedelsiz}
+            onChange={(v) => {
+              bedelsizPrices.apply(v);
+              setBedelsiz(v);
+              if (v) setPayRows([]);
+            }}
+          />
+
+          {!bedelsiz && (
           <div>
             <div className="text-xs font-medium mb-1.5">Kasa / Hesap · Tahsilat</div>
             <SplitPaymentRows
@@ -354,6 +365,7 @@ export default function PerakendeSatisGirPage() {
               onChange={setPayRows}
             />
           </div>
+          )}
 
           <label className="inline-flex items-center gap-2 text-xs font-medium">
             <input
@@ -448,9 +460,11 @@ export default function PerakendeSatisGirPage() {
                     <td>
                       <input
                         inputMode="decimal"
-                        className={`${numCls} w-20`}
+                        className={`${numCls} w-20 disabled:bg-slate-100`}
                         value={l.birim_fiyat}
                         placeholder="0,00"
+                        disabled={bedelsiz}
+                        title={bedelsiz ? "Bedelsiz satış — fiyat 0" : undefined}
                         onChange={(e) => updateLine(l.key, { birim_fiyat: e.target.value })}
                       />
                     </td>

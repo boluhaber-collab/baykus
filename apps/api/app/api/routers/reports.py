@@ -1858,6 +1858,9 @@ def last_purchase_prices(
         key = str(ln.product_id or "") + "|" + (ln.description or "")
         if key in seen:
             continue
+        # Bedelsiz (0 TL) alış "son alış fiyatı"nı sıfırlamasın — önceki ücretli alış korunur
+        if _f(ln.unit_cost) <= 0:
+            continue
         if q:
             blob = f"{ln.description or ''} {ln.product_id or ''}".lower()
             if q.lower() not in blob:

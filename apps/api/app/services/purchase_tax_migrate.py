@@ -16,6 +16,8 @@ _HEAD_COLS = {
     # Alış faturası no / tarihi
     "invoice_no": "VARCHAR(50)",
     "invoice_date": "DATE",
+    # Bedelsiz (0 TL) alış
+    "is_free": "BOOLEAN NOT NULL DEFAULT 0",
 }
 
 
