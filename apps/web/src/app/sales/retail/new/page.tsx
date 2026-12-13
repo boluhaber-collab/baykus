@@ -44,7 +44,26 @@ type CartLine = {
   /** Satır indirimi (₺) */
   indirim: string;
   not?: string;
+  /** Seçilen depodaki stok (bilgi amaçlı) */
+  stock_qty?: number | null;
 };
+
+type Wh = { id: number; name: string; is_default?: boolean; is_active?: boolean };
+
+function stockForVariantAtDepo(
+  v: ProductVariant,
+  depo: string,
+  whStocks: Record<string, number>,
+): number {
+  const key = `${depo}::${v.id}`;
+  if (Object.prototype.hasOwnProperty.call(whStocks, key)) {
+    return Number(whStocks[key] ?? 0);
+  }
+  // Depoda başka satır var → eksik varyant bu depoda 0
+  const prefix = `${depo}::`;
+  if (Object.keys(whStocks).some((k) => k.startsWith(prefix))) return 0;
+  return Number(v.stock_qty ?? 0);
+}
 
 /** Ürünlerde KDV oranı alanı yok → satış satırı varsayılanı %0 (eski satışlarla aynı fiyat) */
 const DEFAULT_SALE_KDV = "0";
@@ -79,13 +98,43 @@ export default function PerakendeSatisGirPage() {
     product: Product;
     detail: ProductDetail;
     variants: ProductVariant[];
+    depo: string;
+    whStocks: Record<string, number>;
   } | null>(null);
+  const [warehouses, setWarehouses] = useState<Wh[]>([]);
+
+  async function loadWhStocks(productId: number, whs: Wh[]): Promise<Record<string, number>> {
+    const map: Record<string, number> = {};
+    await Promise.all(
+      whs.map(async (w) => {
+        try {
+          const rows = await apiFetch<{ product_id: number; variant_id: number | null; stock_qty: number }[]>(
+            `/api/stock/warehouses/${w.id}/stock?include_zero=true`,
+          );
+          for (const r of rows) {
+            if (r.product_id === productId) {
+              const key = `${w.name}::${r.variant_id ?? 0}`;
+              map[key] = r.stock_qty;
+              if (r.variant_id) map[`${w.name}::0`] = (map[`${w.name}::0`] || 0) + r.stock_qty;
+            }
+          }
+        } catch {
+          /* ignore */
+        }
+      }),
+    );
+    return map;
+  }
   const [pickFilters, setPickFilters] = useState<StockFilterState>({ ...EMPTY_STOCK_FILTERS });
 
   const loadMeta = useCallback(async () => {
     try {
-      const prods = await apiFetch<Product[]>("/api/products?limit=1000&active_only=true");
+      const [prods, whs] = await Promise.all([
+        apiFetch<Product[]>("/api/products?limit=1000&active_only=true"),
+        apiFetch<Wh[]>("/api/stock/warehouses?active=true").catch(() => [] as Wh[]),
+      ]);
       setProducts(prods);
+      setWarehouses(whs || []);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Yükleme hatası");
     }
@@ -113,7 +162,7 @@ export default function PerakendeSatisGirPage() {
 
   function pushCartLine(
     p: Product,
-    opts: { variantId: number | null; secenek: string; price: number; depo: string },
+    opts: { variantId: number | null; secenek: string; price: number; depo: string; stock?: number | null },
   ) {
     const key = Math.random().toString(36).slice(2);
     const line: CartLine = {
@@ -127,6 +176,7 @@ export default function PerakendeSatisGirPage() {
       birim_fiyat: bedelsiz ? "0" : String(opts.price || 0),
       kdv: DEFAULT_SALE_KDV,
       indirim: "0",
+      stock_qty: opts.stock ?? null,
     };
     // KDV oranı: son satırın oranı (kullanıcı değiştirdiyse), yoksa %0
     setCart((prev) => [...prev, { ...line, kdv: prev.length ? prev[prev.length - 1]!.kdv : DEFAULT_SALE_KDV }]);
@@ -136,32 +186,23 @@ export default function PerakendeSatisGirPage() {
 
   async function addProduct(p: Product) {
     let price = Number(p.base_price || 0);
-    let depo = p.warehouse || "Ana Depo";
+    let depo =
+      p.warehouse || warehouses.find((w) => w.is_default)?.name || warehouses[0]?.name || "Ana Depo";
     try {
       const detail = await apiFetch<ProductDetail>(`/api/products/${p.id}`);
       depo = detail.warehouse || depo;
       const allVariants = detail.variants || [];
-      const inStock = allVariants.filter((v) => Number(v.stock_qty ?? 0) > 0);
-      if (allVariants.length > 1) {
+      const whStocks = warehouses.length ? await loadWhStocks(p.id, warehouses) : {};
+      if (allVariants.length >= 1) {
         setPickFilters({ ...EMPTY_STOCK_FILTERS });
-        setVariantPick({ product: p, detail, variants: allVariants });
+        setVariantPick({ product: p, detail, variants: allVariants, depo, whStocks });
         return;
       }
-      if (inStock.length === 1) {
-        const v = inStock[0]!;
-        pushCartLine(p, {
-          variantId: v.id,
-          secenek: [v.color, v.size].filter(Boolean).join(" / "),
-          price: Number(v.price || price),
-          depo,
-        });
-        return;
-      }
-      if (allVariants.length === 1) {
-        setPickFilters({ ...EMPTY_STOCK_FILTERS });
-        setVariantPick({ product: p, detail, variants: allVariants });
-        return;
-      }
+      const stock = Object.prototype.hasOwnProperty.call(whStocks, `${depo}::0`)
+        ? whStocks[`${depo}::0`]!
+        : detail.stock_qty ?? p.stock_qty ?? null;
+      pushCartLine(p, { variantId: null, secenek: "", price, depo, stock });
+      return;
     } catch {
       /* use list row */
     }
@@ -172,12 +213,13 @@ export default function PerakendeSatisGirPage() {
     if (!variantPick) return;
     const p = variantPick.product;
     const price = Number(v.price || p.base_price || 0);
-    const depo = variantPick.detail.warehouse || p.warehouse || "Ana Depo";
+    const depo = variantPick.depo || variantPick.detail.warehouse || p.warehouse || "Ana Depo";
     pushCartLine(p, {
       variantId: v.id,
       secenek: [v.color, v.size, v.name].filter(Boolean).join(" / "),
       price,
       depo,
+      stock: stockForVariantAtDepo(v, depo, variantPick.whStocks),
     });
   }
 
@@ -271,6 +313,7 @@ export default function PerakendeSatisGirPage() {
             discount_amount: Math.max(0, num(l.indirim)),
             tax_rate: r2(num(l.kdv)),
             line_note: (l.not || "").trim() || null,
+            warehouse: l.depo || null,
           })),
           payments: payments.length && tahsilatNum > 0 ? payments : undefined,
         }),
@@ -443,11 +486,44 @@ export default function PerakendeSatisGirPage() {
                       />
                     </td>
                     <td>
-                      <input
-                        className="bk-input py-0.5 w-20"
+                      <select
+                        className="bk-input py-0.5 w-28"
                         value={l.depo}
-                        onChange={(e) => updateLine(l.key, { depo: e.target.value })}
-                      />
+                        title="Stok bu depodan düşer"
+                        onChange={(e) => {
+                          const depo = e.target.value;
+                          updateLine(l.key, { depo });
+                          void (async () => {
+                            const map = await loadWhStocks(l.product_id, warehouses);
+                            const vid = l.variant_id ? Number(l.variant_id) : 0;
+                            const known =
+                              Object.prototype.hasOwnProperty.call(map, `${depo}::${vid}`) ||
+                              Object.keys(map).some((k) => k.startsWith(`${depo}::`));
+                            updateLine(l.key, {
+                              depo,
+                              stock_qty: known ? map[`${depo}::${vid}`] ?? 0 : l.stock_qty,
+                            });
+                          })();
+                        }}
+                      >
+                        {(() => {
+                          const names = warehouses.length ? warehouses.map((w) => w.name) : [l.depo || "Ana Depo"];
+                          return (l.depo && !names.includes(l.depo) ? [l.depo, ...names] : names).map((n) => (
+                            <option key={n} value={n}>
+                              {n}
+                            </option>
+                          ));
+                        })()}
+                      </select>
+                      {l.stock_qty != null && (
+                        <div
+                          className={`text-[10px] mt-0.5 ${
+                            Number(l.stock_qty) < Number(l.miktar) ? "text-red-600" : "text-baykus-muted"
+                          }`}
+                        >
+                          Stok: {l.stock_qty}
+                        </div>
+                      )}
                     </td>
                     <td>
                       <input
@@ -554,7 +630,7 @@ export default function PerakendeSatisGirPage() {
           <div className="w-full max-w-md rounded-xl bg-white shadow-xl border border-slate-200">
             <div className="px-4 py-3 border-b flex items-center justify-between">
               <div>
-                <div className="text-sm font-bold">Varyant Seç</div>
+                <div className="text-sm font-bold">Varyant / Depo Seç</div>
                 <div className="text-xs text-baykus-muted">{variantPick.product.name}</div>
               </div>
               <button
@@ -565,9 +641,42 @@ export default function PerakendeSatisGirPage() {
                 ×
               </button>
             </div>
+            <div className="px-4 py-2 border-b">
+              <label className="text-[11px] text-baykus-muted">Depo (stok bu depodan düşer)</label>
+              <select
+                className="bk-input w-full mt-0.5"
+                value={variantPick.depo}
+                onChange={(e) => setVariantPick({ ...variantPick, depo: e.target.value })}
+              >
+                {(warehouses.length ? warehouses.map((w) => w.name) : [variantPick.depo]).map((n) => (
+                  <option key={n} value={n}>
+                    {n}
+                  </option>
+                ))}
+              </select>
+              {warehouses.length > 1 && (
+                <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-baykus-muted">
+                  {warehouses.map((w) => {
+                    const tot = variantPick.variants.reduce(
+                      (s, v) => s + stockForVariantAtDepo(v, w.name, variantPick.whStocks),
+                      0,
+                    );
+                    return (
+                      <span key={w.id} className={w.name === variantPick.depo ? "font-semibold text-baykus-text" : ""}>
+                        {w.name}: {tot}
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
             {(() => {
-              const facets = collectFacetOptions(variantPick.variants);
-              const filtered = filterStockRows(variantPick.variants, pickFilters);
+              const withStock = variantPick.variants.map((v) => ({
+                ...v,
+                stock_qty: stockForVariantAtDepo(v, variantPick.depo, variantPick.whStocks),
+              }));
+              const facets = collectFacetOptions(withStock);
+              const filtered = filterStockRows(withStock, pickFilters);
               return (
                 <>
                   <StockDetailFilters
@@ -596,7 +705,9 @@ export default function PerakendeSatisGirPage() {
                               `Varyant #${v.id}`}
                           </div>
                           <div className="text-xs text-baykus-muted flex justify-between mt-0.5">
-                            <span>Stok: {v.stock_qty ?? 0}</span>
+                            <span>
+                              Stok ({variantPick.depo}): {v.stock_qty ?? 0}
+                            </span>
                             <span className="font-semibold text-baykus-text">
                               {formatMoney(Number(v.price || 0))}
                             </span>

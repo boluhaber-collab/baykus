@@ -11,6 +11,8 @@ from typing import Any
 _LINE_COLS = {
     "tax_rate": "NUMERIC(5, 2) NOT NULL DEFAULT 0",
     "tax_amount": "NUMERIC(12, 2) NOT NULL DEFAULT 0",
+    # Satır deposu (perakende satışta depo seçimi)
+    "warehouse": "VARCHAR(100)",
 }
 _HEAD_COLS = {
     # Bedelsiz (0 TL) satış

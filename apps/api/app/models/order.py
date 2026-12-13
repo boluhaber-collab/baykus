@@ -163,6 +163,8 @@ class OrderLine(Base):
     tax_amount: Mapped[Decimal] = mapped_column(
         Numeric(12, 2), default=Decimal("0"), nullable=False, server_default="0"
     )
+    # Satırın çıkış deposu (perakende / satış ekranında seçilir). Boş = ürünün kendi deposu
+    warehouse: Mapped[str | None] = mapped_column(String(100), nullable=True)
 
     order: Mapped[Order] = relationship(back_populates="lines")
 

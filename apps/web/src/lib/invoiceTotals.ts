@@ -15,6 +15,16 @@ export type InvoiceLineIn = {
   rate: number;
   /** Elle / dağıtılmış KDV tutarı — verilirse orandan hesaplanmaz */
   manualTax?: number | null;
+  /**
+   * Elle girilen satır tutarı (KDV hariç net = miktar × birim − indirim).
+   * Verilirse miktar × birim yerine bu kullanılır (yuvarlama sapması olmaz).
+   */
+  exactNet?: number | null;
+  /**
+   * KDV dahil modda elle girilen satır tutarı (KDV dahil). Genel indirim yoksa satır KDV'si
+   * net + KDV = bu tutar olacak şekilde ayarlanır (backend ile aynı).
+   */
+  inclTarget?: number | null;
 };
 
 export type InvoiceLineOut = {
@@ -24,6 +34,7 @@ export type InvoiceLineOut = {
   alloc: number;
   tax: number;
   rate: number;
+  /** KDV dahil modda elle girilen tutar hedefi — satır neti + KDV buna eşitlenir */
 };
 
 export type InvoiceTotals = {
@@ -74,9 +85,13 @@ export function computeInvoice(
   discountValue: number,
 ): InvoiceTotals {
   const base = lines.map((l) => {
-    const gross = r2(l.qty * l.price);
-    const discount = Math.min(r2(Math.max(0, l.discount)), gross);
-    return { gross, discount, net: r2(gross - discount) };
+    const gross0 = r2(l.qty * l.price);
+    const discount = Math.min(r2(Math.max(0, l.discount)), l.exactNet != null ? Infinity : gross0);
+    if (l.exactNet != null) {
+      const net = r2(Math.max(0, l.exactNet));
+      return { gross: r2(net + discount), discount, net };
+    }
+    return { gross: gross0, discount, net: r2(gross0 - discount) };
   });
   const subtotal = r2(base.reduce((s, b) => s + b.net, 0));
   const generalDiscount = generalDiscountAmount(subtotal, discountType, discountValue);
@@ -88,6 +103,14 @@ export function computeInvoice(
       l.manualTax != null ? r2(l.manualTax) : r2((Math.max(0, b.net - alloc) * Math.max(0, l.rate)) / 100);
     return { ...b, alloc, tax, rate: l.rate };
   });
+  if (generalDiscount === 0) {
+    out.forEach((o, i) => {
+      const l = lines[i]!;
+      if (l.inclTarget != null && l.manualTax == null) {
+        o.tax = r2(Math.max(0, r2(l.inclTarget) - o.net));
+      }
+    });
+  }
   const byRate = new Map<number, { base: number; amount: number }>();
   for (const o of out) {
     if (!o.tax && !o.rate) continue;

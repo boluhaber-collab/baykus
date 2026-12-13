@@ -8,6 +8,11 @@ _LINE_COLS = {
     "discount_amount": "NUMERIC(12, 2) NOT NULL DEFAULT 0",
     "tax_rate": "NUMERIC(5, 2) NOT NULL DEFAULT 0",
     "tax_amount": "NUMERIC(12, 2) NOT NULL DEFAULT 0",
+    # Kullanıcının girdiği (KDV moduna göre) birim fiyat / satır indirimi — düzenlemede aynen yüklenir
+    "entered_unit_cost": "NUMERIC(14, 4)",
+    "entered_discount": "NUMERIC(14, 4)",
+    # Elle girilen satır tutarı (KDV moduna göre) — varsa satır neti bundan hesaplanır
+    "manual_total": "NUMERIC(12, 2)",
 }
 _HEAD_COLS = {
     "discount_type": "VARCHAR(10) NOT NULL DEFAULT 'amount'",
@@ -18,6 +23,8 @@ _HEAD_COLS = {
     "invoice_date": "DATE",
     # Bedelsiz (0 TL) alış
     "is_free": "BOOLEAN NOT NULL DEFAULT 0",
+    # Girilen alış fiyatları KDV dahil mi (KDV Dahil / KDV Hariç seçimi)
+    "prices_include_tax": "BOOLEAN NOT NULL DEFAULT 0",
 }
 
 

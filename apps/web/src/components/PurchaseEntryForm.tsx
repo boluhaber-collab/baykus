@@ -44,7 +44,19 @@ type Line = {
   not: string;
   /** Eski alıştan gelen satır: başlıkta toplu girilmiş KDV bu satırlara oranla dağıtılır */
   legacy?: boolean;
+  /** Elle girilen satır tutarı (belgenin KDV moduna göre); null = miktar × fiyat − indirim */
+  tutarManual?: string | null;
 };
+
+/** KDV dahil modda girilen tutarı KDV hariçe çevirmek için bölen */
+function kdvFactor(rate: number, includeTax: boolean): number {
+  return includeTax && rate > 0 ? 1 + rate / 100 : 1;
+}
+
+function fmtInput(n: number): string {
+  if (!Number.isFinite(n)) return "0";
+  return String(Math.round((n + 1e-9) * 10000) / 10000);
+}
 
 const num = parseNum;
 
@@ -92,6 +104,8 @@ export default function PurchaseEntryForm({ presetSupplier = "", editId = null }
   const [busy, setBusy] = useState(false);
   const [bedelsiz, setBedelsiz] = useState(false);
   const bedelsizPrices = useBedelsizPrices<Line>(lines, setLines, ["birim", "indirim"]);
+  /** Girilen alış fiyatları / indirimler / elle tutarlar KDV dahil mi */
+  const [kdvDahil, setKdvDahil] = useState(false);
 
   useEffect(() => {
     Promise.all([
@@ -112,6 +126,8 @@ export default function PurchaseEntryForm({ presetSupplier = "", editId = null }
       .then((p) => {
         setExisting(p);
         setBedelsiz(Boolean(p.is_free));
+        const incl = Boolean(p.prices_include_tax);
+        setKdvDahil(incl);
         setSupplierId(String(p.supplier_id));
         setTarih(String(p.purchase_date).slice(0, 10));
         setFaturaNo(p.invoice_no || "");
@@ -134,17 +150,34 @@ export default function PurchaseEntryForm({ presetSupplier = "", editId = null }
           variants: [],
           depo: "Ana Depo",
           miktar: String(Number(l.quantity)),
-          birim: String(Number(l.unit_cost)),
+          birim:
+            l.entered_unit_cost != null
+              ? fmtInput(Number(l.entered_unit_cost))
+              : fmtInput(Number(l.unit_cost) * kdvFactor(Number(l.tax_rate || 0), incl)),
           kdv: formatRate(Number(l.tax_rate || 0)),
-          indirim: String(Number(l.discount_amount || 0)),
+          indirim:
+            l.entered_discount != null
+              ? fmtInput(Number(l.entered_discount))
+              : fmtInput(Number(l.discount_amount || 0) * kdvFactor(Number(l.tax_rate || 0), incl)),
           not: l.line_note || "",
           legacy: true,
+          tutarManual: l.manual_total != null ? String(Number(l.manual_total)) : null,
         }));
         const dType: DiscountType = p.discount_type === "percent" ? "percent" : "amount";
         const dVal = Number(p.discount_value || 0);
         const calcLines = (ls: Line[]) =>
           computeInvoice(
-            ls.map((l) => ({ qty: num(l.miktar), price: num(l.birim), discount: num(l.indirim), rate: num(l.kdv) })),
+            ls.map((l) => {
+              const f = kdvFactor(num(l.kdv), incl);
+              const manual = l.tutarManual != null && l.tutarManual !== "";
+              return {
+                qty: num(l.miktar),
+                price: num(l.birim) / f,
+                discount: num(l.indirim) / f,
+                rate: num(l.kdv),
+                exactNet: manual ? num(l.tutarManual) / f : null,
+              };
+            }),
             dType,
             dVal,
           );
@@ -175,12 +208,21 @@ export default function PurchaseEntryForm({ presetSupplier = "", editId = null }
   }, [editId]);
 
   const legacyActive = legacyTax != null && lines.some((l) => l.legacy);
+  /** Satırı fatura hesabına çevirir: girilen değerler KDV dahilse KDV hariçe indirgenir */
+  const toCalcLine = (l: Line) => {
+    const f = kdvFactor(num(l.kdv), kdvDahil);
+    const manual = !bedelsiz && l.tutarManual != null && l.tutarManual !== "";
+    return {
+      qty: num(l.miktar),
+      price: bedelsiz ? 0 : num(l.birim) / f,
+      discount: bedelsiz ? 0 : num(l.indirim) / f,
+      rate: num(l.kdv),
+      exactNet: manual ? num(l.tutarManual) / f : null,
+      inclTarget: manual && kdvDahil ? num(l.tutarManual) : null,
+    };
+  };
   const calc = useMemo(() => {
-    const plain = computeInvoice(
-      lines.map((l) => ({ qty: num(l.miktar), price: num(l.birim), discount: num(l.indirim), rate: num(l.kdv) })),
-      discType,
-      num(discValue),
-    );
+    const plain = computeInvoice(lines.map(toCalcLine), discType, num(discValue));
     if (!legacyActive) return plain;
     // Başlıktaki toplu KDV'yi eski satırlara (indirim sonrası matrah oranında) dağıt; yeni satırlar kendi oranıyla
     const idx = lines.map((l, i) => (l.legacy ? i : -1)).filter((i) => i >= 0);
@@ -191,16 +233,14 @@ export default function PurchaseEntryForm({ presetSupplier = "", editId = null }
     const manual = new Map(idx.map((i, k) => [i, shares[k]!]));
     return computeInvoice(
       lines.map((l, i) => ({
-        qty: num(l.miktar),
-        price: num(l.birim),
-        discount: num(l.indirim),
-        rate: num(l.kdv),
+        ...toCalcLine(l),
         manualTax: manual.has(i) ? manual.get(i)! : null,
       })),
       discType,
       num(discValue),
     );
-  }, [lines, discType, discValue, legacyActive, legacyTax]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lines, discType, discValue, legacyActive, legacyTax, kdvDahil, bedelsiz]);
   const toplam = calc.total;
   const odenen = useMemo(() => rowsSum(payRows), [payRows]);
   const kalan = Math.max(0, toplam - odenen);
@@ -208,6 +248,44 @@ export default function PurchaseEntryForm({ presetSupplier = "", editId = null }
 
   function updateLine(key: string, patch: Partial<Line>) {
     setLines((prev) => prev.map((l) => (l.key === key ? { ...l, ...patch } : l)));
+  }
+
+  /** Elle tutar girildi → birim fiyat = (tutar + indirim) / miktar (aynı KDV modunda) */
+  function setManualTotal(key: string, value: string) {
+    setLines((prev) =>
+      prev.map((l) => {
+        if (l.key !== key) return l;
+        if (value.trim() === "") return { ...l, tutarManual: null };
+        const qty = num(l.miktar);
+        const unit = qty > 0 ? (num(value) + Math.max(0, num(l.indirim))) / qty : num(l.birim);
+        return { ...l, tutarManual: value, birim: fmtInput(unit) };
+      }),
+    );
+  }
+
+  /** Miktar / indirim değişince elle tutar korunur, birim fiyat yeniden hesaplanır */
+  function updateQtyOrDiscount(key: string, patch: Partial<Line>) {
+    setLines((prev) =>
+      prev.map((l) => {
+        if (l.key !== key) return l;
+        const next = { ...l, ...patch };
+        if (next.tutarManual != null && next.tutarManual !== "") {
+          const qty = num(next.miktar);
+          if (qty > 0) next.birim = fmtInput((num(next.tutarManual) + Math.max(0, num(next.indirim))) / qty);
+        }
+        return next;
+      }),
+    );
+  }
+
+  /** Satırın ekranda görünen tutarı (belgenin KDV modunda) */
+  function displayTotal(l: Line, i: number): string {
+    if (l.tutarManual != null && l.tutarManual !== "" && !bedelsiz) return l.tutarManual;
+    const c = calc.lines[i];
+    if (!c) return "0";
+    if (!kdvDahil) return String(c.net);
+    // KDV dahil: indirim sonrası net × (1 + oran) — genel indirim öncesi satır tutarı
+    return String(r2(c.net * kdvFactor(num(l.kdv), true)));
   }
 
   /** KDV oranı değişince toplu (eski) KDV dağıtımı bırakılır; tüm satırlar oranla hesaplanır */
@@ -294,8 +372,11 @@ export default function PurchaseEntryForm({ presetSupplier = "", editId = null }
       return {
         description: [l.urun, l.secenek].filter(Boolean).join(" — ").slice(0, 255),
         quantity: qty,
+        // Girilen değerler belgenin KDV modunda gönderilir; API KDV dahilse hariçe çevirir
         unit_cost: bedelsiz ? 0 : num(l.birim),
         discount_amount: bedelsiz ? 0 : Math.max(0, num(l.indirim)),
+        manual_total:
+          bedelsiz || l.tutarManual == null || l.tutarManual === "" ? null : Math.max(0, num(l.tutarManual)),
         tax_rate: bedelsiz ? 0 : r2(num(l.kdv)),
         // Eski toplu KDV dağıtımı: satır tutarı elle gönderilir (genel toplam değişmesin)
         tax_amount: bedelsiz ? null : legacyActive && l.legacy ? calc.lines[i]!.tax : null,
@@ -316,6 +397,7 @@ export default function PurchaseEntryForm({ presetSupplier = "", editId = null }
           invoice_no: faturaNo.trim() || null,
           invoice_date: faturaTarihi || null,
           is_free: bedelsiz,
+          prices_include_tax: kdvDahil,
           notes,
           tax_amount: tax,
           ...discountPayload,
@@ -338,6 +420,7 @@ export default function PurchaseEntryForm({ presetSupplier = "", editId = null }
             invoice_no: faturaNo.trim() || null,
             invoice_date: faturaTarihi || null,
           is_free: bedelsiz,
+            prices_include_tax: kdvDahil,
             notes,
             tax_amount: tax,
             ...discountPayload,
@@ -470,6 +553,7 @@ export default function PurchaseEntryForm({ presetSupplier = "", editId = null }
               if (v) {
                 setPayRows([]);
                 setLegacyTax(null);
+                setLines((prev) => prev.map((l) => ({ ...l, tutarManual: null })));
               }
             }}
           />
@@ -524,6 +608,37 @@ export default function PurchaseEntryForm({ presetSupplier = "", editId = null }
         {/* SAĞ — ÜRÜNLER */}
         <fieldset className="rounded border border-baykus-line bg-white px-3 py-2.5 space-y-2 min-w-0">
           <legend className="px-1 text-xs font-bold tracking-wide">ÜRÜNLER</legend>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-medium">Girilen fiyatlar:</span>
+            <div className="inline-flex rounded border border-baykus-line overflow-hidden" role="group" aria-label="KDV dahil / hariç">
+              {([
+                [false, "KDV Hariç"],
+                [true, "KDV Dahil"],
+              ] as [boolean, string][]).map(([v, label]) => (
+                <button
+                  key={label}
+                  type="button"
+                  disabled={bedelsiz}
+                  onClick={() => setKdvDahil(v)}
+                  className={`px-3 py-1 text-xs font-bold disabled:opacity-50 ${
+                    kdvDahil === v ? "bg-baykus-primary text-white" : "bg-white text-baykus-text"
+                  }`}
+                  title={
+                    v
+                      ? "Alış fiyatı, indirim ve elle girilen tutar KDV dahildir"
+                      : "Alış fiyatı, indirim ve elle girilen tutar KDV hariçtir"
+                  }
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <span className="text-[10px] text-baykus-muted">
+              {kdvDahil
+                ? "Fiyatlar KDV dahil giriliyor — KDV içinden ayrıştırılır"
+                : "Fiyatlar KDV hariç giriliyor — KDV üzerine eklenir"}
+            </span>
+          </div>
           <LiveSearchSelect
             value=""
             clearOnSelect
@@ -542,12 +657,14 @@ export default function PurchaseEntryForm({ presetSupplier = "", editId = null }
                   <th>Seçenek</th>
                   <th>Depo</th>
                   <th className="text-right">Miktar</th>
-                  <th className="text-right">Alış Fiyatı</th>
+                  <th className="text-right">{kdvDahil ? "Alış Fiyatı (KDV Dahil)" : "Alış Fiyatı"}</th>
                   <th className="text-right">KDV %</th>
                   <th className="text-right">KDV Tutarı</th>
                   <th className="text-right">İndirim ₺</th>
                   <th>Açıklama</th>
-                  <th className="text-right" title="Miktar × Alış Fiyatı − İndirim (KDV hariç)">Tutar</th>
+                  <th className="text-right" title={kdvDahil ? "Miktar × Alış Fiyatı − İndirim (KDV dahil) — elle yazılabilir" : "Miktar × Alış Fiyatı − İndirim (KDV hariç) — elle yazılabilir"}>
+                    {kdvDahil ? "Tutar (KDV Dahil)" : "Tutar"}
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -598,10 +715,10 @@ export default function PurchaseEntryForm({ presetSupplier = "", editId = null }
                       />
                     </td>
                     <td>
-                      <input inputMode="decimal" className={`${numCls} w-16`} value={l.miktar} onChange={(e) => updateLine(l.key, { miktar: e.target.value })} />
+                      <input inputMode="decimal" className={`${numCls} w-16`} value={l.miktar} onChange={(e) => updateQtyOrDiscount(l.key, { miktar: e.target.value })} />
                     </td>
                     <td>
-                      <input inputMode="decimal" className={`${numCls} w-20 disabled:bg-slate-100`} value={l.birim} placeholder="0,00" disabled={bedelsiz} title={bedelsiz ? "Bedelsiz alış — fiyat 0" : undefined} onChange={(e) => updateLine(l.key, { birim: e.target.value })} />
+                      <input inputMode="decimal" className={`${numCls} w-20 disabled:bg-slate-100`} value={l.birim} placeholder="0,00" disabled={bedelsiz} title={bedelsiz ? "Bedelsiz alış — fiyat 0" : kdvDahil ? "KDV dahil birim fiyat" : "KDV hariç birim fiyat"} onChange={(e) => updateLine(l.key, { birim: e.target.value, tutarManual: null })} />
                     </td>
                     <td>
                       <input
@@ -617,7 +734,7 @@ export default function PurchaseEntryForm({ presetSupplier = "", editId = null }
                       {formatMoney(calc.lines[i]?.tax ?? 0)}
                     </td>
                     <td>
-                      <input inputMode="decimal" className={`${numCls} w-16`} value={l.indirim} onChange={(e) => updateLine(l.key, { indirim: e.target.value })} />
+                      <input inputMode="decimal" className={`${numCls} w-16`} value={l.indirim} disabled={bedelsiz} onChange={(e) => updateQtyOrDiscount(l.key, { indirim: e.target.value })} />
                     </td>
                     <td className="min-w-[10rem]">
                       <input
@@ -628,7 +745,20 @@ export default function PurchaseEntryForm({ presetSupplier = "", editId = null }
                         onChange={(e) => updateLine(l.key, { not: e.target.value })}
                       />
                     </td>
-                    <td className="tabular-nums font-medium whitespace-nowrap text-right">{formatMoney(calc.lines[i]?.net ?? 0)}</td>
+                    <td className="text-right">
+                      <input
+                        inputMode="decimal"
+                        className={`${numCls} w-24 font-medium ${l.tutarManual != null && l.tutarManual !== "" && !bedelsiz ? "border-amber-400 bg-amber-50" : ""}`}
+                        value={displayTotal(l, i)}
+                        disabled={bedelsiz}
+                        title={
+                          bedelsiz
+                            ? "Bedelsiz alış — tutar 0"
+                            : "Tutarı elle yazabilirsiniz; birim fiyat tutar / miktar olarak hesaplanır. Birim fiyatı değiştirirseniz tutar yeniden hesaplanır."
+                        }
+                        onChange={(e) => setManualTotal(l.key, e.target.value)}
+                      />
+                    </td>
                   </tr>
                 ))}
                 {lines.length === 0 && (

@@ -89,6 +89,9 @@ def _line_out(line: PurchaseLine) -> PurchaseLineOut:
         discount_amount=line.discount_amount or Decimal("0"),
         tax_rate=line.tax_rate or Decimal("0"),
         tax_amount=line.tax_amount or Decimal("0"),
+        entered_unit_cost=getattr(line, "entered_unit_cost", None),
+        entered_discount=getattr(line, "entered_discount", None),
+        manual_total=getattr(line, "manual_total", None),
         product_name=product_name,
         variant_name=variant_name,
     )
@@ -112,6 +115,7 @@ def _purchase_list_item(p: Purchase) -> PurchaseListItem:
         total_amount=p.total_amount or Decimal("0"),
         notes=p.notes,
         is_free=bool(getattr(p, "is_free", False)),
+        prices_include_tax=bool(getattr(p, "prices_include_tax", False)),
         created_at=p.created_at,
     )
 
@@ -146,19 +150,33 @@ def _q(v: Decimal) -> Decimal:
     return Decimal(v).quantize(_Q, rounding=ROUND_HALF_UP)
 
 
+def _factor(rate: Decimal | None, include_tax: bool) -> Decimal:
+    if not include_tax:
+        return Decimal("1")
+    r = Decimal(str(rate or 0))
+    if r <= 0:
+        return Decimal("1")
+    return Decimal("1") + r / Decimal("100")
+
+
 def _build_lines(
-    db: Session, lines_in: list[PurchaseLineIn]
-) -> tuple[list[PurchaseLine], Decimal, bool, list[Decimal | None]]:
+    db: Session, lines_in: list[PurchaseLineIn], *, include_tax: bool = False
+) -> tuple[list[PurchaseLine], Decimal, bool, list[Decimal | None], list[Decimal | None]]:
     """Satırları kurar.
 
-    Dönüş: (satırlar, ara toplam = Σ satır neti, oran_modu, elle KDV tutarları).
+    Dönüş: (satırlar, ara toplam = Σ satır neti, oran_modu, elle KDV tutarları, KDV dahil elle tutar hedefleri).
+    Girilen unit_cost / discount_amount / manual_total belgenin KDV moduna göredir; include_tax ise
+    (1 + oran/100)'e bölünerek KDV hariç değerlere çevrilir.
     unit_cost brüt birim fiyat; line_total = miktar × birim − satır indirimi (KDV hariç).
+    manual_total verilmişse satır neti (KDV hariç) = manual_total satırın
+    indirim sonrası tutarıdır → net = manual_total / faktör; birim fiyat geri hesaplanır.
     oran_modu: herhangi bir satırda tax_rate / tax_amount geldiyse KDV satırlardan hesaplanır.
     """
     built: list[PurchaseLine] = []
     subtotal = Decimal("0")
     rate_mode = False
     manual: list[Decimal | None] = []
+    incl_targets: list[Decimal | None] = []
     for row in lines_in:
         if row.product_id is not None:
             product = db.get(Product, row.product_id)
@@ -171,16 +189,30 @@ def _build_lines(
             if row.product_id is not None and variant.product_id != row.product_id:
                 raise HTTPException(status_code=400, detail="Varyant ürünle eşleşmiyor")
         qty = Decimal(str(row.quantity))
-        cost = Decimal(str(row.unit_cost))
-        gross = _q(qty * cost)
-        disc = _q(Decimal(str(row.discount_amount or 0)))
-        if disc > gross:
-            disc = gross
-        line_total = gross - disc
+        rate = Decimal(str(row.tax_rate or 0))
+        factor = _factor(rate, include_tax)
+        entered_cost = Decimal(str(row.unit_cost))
+        entered_disc = Decimal(str(row.discount_amount or 0))
+        manual_total = (
+            _q(Decimal(str(row.manual_total))) if getattr(row, "manual_total", None) is not None else None
+        )
+        disc = _q(entered_disc / factor)
+        if manual_total is not None:
+            line_total = _q(manual_total / factor)
+            gross = line_total + disc
+            cost = (gross / qty) if qty > 0 else Decimal("0")
+        else:
+            cost = entered_cost / factor
+            gross = _q(qty * cost)
+            if disc > gross:
+                disc = gross
+            line_total = gross - disc
         subtotal += line_total
         if row.tax_rate is not None or row.tax_amount is not None:
             rate_mode = True
         manual.append(_q(Decimal(str(row.tax_amount))) if row.tax_amount is not None else None)
+        # KDV dahil modda elle tutar: satır neti + KDV = girilen tutar olsun (yuvarlama farkı KDV'ye)
+        incl_targets.append(manual_total if (include_tax and manual_total is not None) else None)
         built.append(
             PurchaseLine(
                 product_id=row.product_id,
@@ -191,11 +223,14 @@ def _build_lines(
                 line_total=line_total,
                 line_note=((row.line_note or "").strip() or None),
                 discount_amount=disc,
-                tax_rate=Decimal(str(row.tax_rate or 0)),
+                tax_rate=rate,
                 tax_amount=Decimal("0"),
+                entered_unit_cost=entered_cost,
+                entered_discount=entered_disc,
+                manual_total=manual_total,
             )
         )
-    return built, subtotal, rate_mode, manual
+    return built, subtotal, rate_mode, manual, incl_targets
 
 
 def _general_discount(subtotal: Decimal, dtype: str | None, dval: Decimal | None) -> Decimal:
@@ -214,12 +249,16 @@ def _apply_totals(
     rate_mode: bool,
     manual: list[Decimal | None] | None,
     legacy_tax: Decimal,
+    incl_targets: list[Decimal | None] | None = None,
 ) -> None:
     """Fatura mantığı: ara toplam − genel indirim + KDV = genel toplam.
 
     Genel indirim satırlara net tutar oranında dağıtılır; her satırın KDV'si
     (satır neti − indirim payı) × oran ile ayrı hesaplanır. Oran modu yoksa
     (eski kayıtlar) başlık KDV'si olduğu gibi korunur.
+
+    incl_targets: KDV dahil modda elle girilen satır tutarı (KDV dahil). Genel indirim yoksa
+    satırın KDV'si, net + KDV = girilen tutar olacak şekilde yuvarlama farkını üstlenir.
     """
     subtotal = sum((l.line_total or Decimal("0") for l in lines), Decimal("0"))
     disc = _general_discount(subtotal, purchase.discount_type, purchase.discount_value)
@@ -235,12 +274,17 @@ def _apply_totals(
     if rate_mode:
         tax = Decimal("0")
         man = manual or [None] * len(lines)
-        for l, a, m in zip(lines, allocs, man):
+        tgts = list(incl_targets or [])
+        tgts += [None] * (len(lines) - len(tgts))
+        for l, a, m, t in zip(lines, allocs, man, tgts):
             if m is not None:
                 l.tax_amount = m
             else:
-                base = max(Decimal("0"), (l.line_total or Decimal("0")) - a)
+                net = l.line_total or Decimal("0")
+                base = max(Decimal("0"), net - a)
                 l.tax_amount = _q(base * Decimal(str(l.tax_rate or 0)) / Decimal("100"))
+                if t is not None and disc == 0:
+                    l.tax_amount = max(Decimal("0"), _q(Decimal(str(t))) - net)
             tax += l.tax_amount
     else:
         for l in lines:
@@ -641,7 +685,10 @@ def create_purchase(
     else:
         number = _next_purchase_number(db)
 
-    lines, _subtotal, rate_mode, manual = _build_lines(db, payload.lines)
+    include_tax = bool(getattr(payload, "prices_include_tax", False))
+    lines, _subtotal, rate_mode, manual, incl_targets = _build_lines(
+        db, payload.lines, include_tax=include_tax
+    )
 
     purchase = Purchase(
         purchase_number=number,
@@ -661,7 +708,9 @@ def create_purchase(
         rate_mode=rate_mode,
         manual=manual,
         legacy_tax=Decimal(str(payload.tax_amount or 0)),
+        incl_targets=incl_targets,
     )
+    purchase.prices_include_tax = include_tax
     purchase.lines = lines
     # Bedelsiz: açıkça işaretlendiyse veya ürünlü alışın toplamı 0 TL ise
     purchase.is_free = bool(getattr(payload, "is_free", False)) or (
@@ -790,14 +839,28 @@ def update_purchase(
         discount_changing = discount_changing or new_val != (purchase.discount_value or Decimal("0"))
         purchase.discount_value = new_val
 
+    mode_in = data.pop("prices_include_tax", None)
+    if mode_in is not None:
+        purchase.prices_include_tax = bool(mode_in)
+    include_tax = bool(getattr(purchase, "prices_include_tax", False))
+
     if lines_changing:
         lines_in = [PurchaseLineIn(**row) if isinstance(row, dict) else row for row in payload.lines or []]
         if not lines_in:
             raise HTTPException(status_code=400, detail="En az bir satır gerekli")
         purchase.lines.clear()
         db.flush()
-        built, _subtotal, rate_mode, manual = _build_lines(db, lines_in)
-        _apply_totals(purchase, built, rate_mode=rate_mode, manual=manual, legacy_tax=legacy_tax)
+        built, _subtotal, rate_mode, manual, incl_targets = _build_lines(
+            db, lines_in, include_tax=include_tax
+        )
+        _apply_totals(
+            purchase,
+            built,
+            rate_mode=rate_mode,
+            manual=manual,
+            legacy_tax=legacy_tax,
+            incl_targets=incl_targets,
+        )
         purchase.lines = built
     elif discount_changing or ("tax_amount" in data and data["tax_amount"] is not None):
         cur = list(purchase.lines)

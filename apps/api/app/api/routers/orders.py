@@ -213,9 +213,20 @@ def _apply_discount_input(order: Order, data: dict) -> bool:
 
 
 def _replace_lines(order: Order, lines_payload: list) -> None:
+    from app.services.warehouse_stock import clean_warehouse
+
+    # Düzenlemede depo gönderilmeyen satır (ör. sipariş düzenleme formu) önceki satırın deposunu korur
+    prev_wh: dict[tuple[int | None, int | None], list[str | None]] = {}
+    for old in list(order.lines or []):
+        prev_wh.setdefault((old.product_id, old.variant_id), []).append(getattr(old, "warehouse", None))
     order.lines.clear()
     for item in lines_payload:
-        data = item.model_dump() if hasattr(item, "model_dump") else dict(item)
+        if hasattr(item, "model_dump"):
+            data = item.model_dump()
+            if "warehouse" not in getattr(item, "model_fields_set", {"warehouse"}):
+                data.pop("warehouse", None)
+        else:
+            data = dict(item)
         discount_amount = _dec(data.get("discount_amount"))
         unit_price = _dec(data.get("unit_price"))
         qty = int(data.get("quantity") or 1)
@@ -239,6 +250,16 @@ def _replace_lines(order: Order, lines_payload: list) -> None:
             tax_rate=_q(data.get("tax_rate")),
             tax_amount=Decimal("0"),
         )
+        wh = clean_warehouse(data.get("warehouse"))
+        if wh is None and "warehouse" not in data:
+            bucket = prev_wh.get((data.get("product_id"), data.get("variant_id")))
+            if bucket:
+                wh = bucket.pop(0)
+        elif wh is None:
+            bucket = prev_wh.get((data.get("product_id"), data.get("variant_id")))
+            if bucket:
+                bucket.pop(0)
+        line.warehouse = wh
         order.lines.append(line)
     _recompute_total(order)
 
@@ -498,8 +519,15 @@ def _purge_order_ledger(db: Session, order: Order, user: User, *, restore_stock:
         db.delete(p)
 
 
-def _stock_effect_map(db: Session, order: Order) -> dict[tuple[int, int | None], int]:
-    """Satırların stok etkisi: (ürün, varyant|None) → adet. _apply_sale_side_effects ile aynı kurallar."""
+def _line_warehouse(line, product) -> str:
+    """Satırın deposu: satırda seçildiyse o, yoksa ürünün kendi deposu (eski kayıtlar)."""
+    from app.services.warehouse_stock import clean_warehouse, product_home_warehouse
+
+    return clean_warehouse(getattr(line, "warehouse", None)) or product_home_warehouse(product)
+
+
+def _stock_effect_map(db: Session, order: Order) -> dict[tuple[int, int | None, str], int]:
+    """Satırların stok etkisi: (ürün, varyant|None, depo) → adet. _apply_sale_side_effects ile aynı kurallar."""
     from app.models.product import Product, ProductVariant
 
     out: dict[tuple[int, int | None], int] = {}
@@ -520,7 +548,7 @@ def _stock_effect_map(db: Session, order: Order) -> dict[tuple[int, int | None],
             if not variant or variant.product_id != product.id:
                 continue
             vid = variant.id
-        key = (product.id, vid)
+        key = (product.id, vid, _line_warehouse(line, product))
         out[key] = out.get(key, 0) + qty
     return out
 
@@ -529,8 +557,8 @@ def _apply_stock_delta(
     db: Session,
     order: Order,
     user: User,
-    old_map: dict[tuple[int, int | None], int],
-    new_map: dict[tuple[int, int | None], int],
+    old_map: dict[tuple[int, int | None, str], int],
+    new_map: dict[tuple[int, int | None, str], int],
     *,
     mov_date: date | None = None,
     reason: str = "sale_edit",
@@ -545,17 +573,20 @@ def _apply_stock_delta(
     written = 0
     stamp = datetime.combine(mov_date, datetime.utcnow().time()) if mov_date else datetime.utcnow()
     label = "Satış iptali" if reason == "sale_cancel" else "Satış düzenleme"
-    for key in sorted(set(old_map) | set(new_map), key=lambda k: (k[0], k[1] or 0)):
+    from app.services.warehouse_stock import adjust_warehouse_balance
+
+    for key in sorted(set(old_map) | set(new_map), key=lambda k: (k[0], k[1] or 0, k[2])):
         delta = int(new_map.get(key, 0)) - int(old_map.get(key, 0))  # >0 → daha çok satıldı → stok↓
         if delta == 0:
             continue
-        pid, vid = key
+        pid, vid, wh = key
         product = db.get(Product, pid)
         if not product:
             continue
         variant = db.get(ProductVariant, vid) if vid else None
         target = variant if variant is not None else product
         before = int(target.stock_qty or 0)
+        adjust_warehouse_balance(db, product, variant, wh, -delta, aggregate_before=before)
         after = before - delta
         target.stock_qty = after
         db.add(
@@ -568,7 +599,7 @@ def _apply_stock_delta(
                 qty_after=after,
                 reason=reason,
                 note=_sale_stock_note(order, label),
-                warehouse=getattr(product, "warehouse", None) or "Ana Depo",
+                warehouse=wh,
                 created_by_user_id=user.id,
                 created_at=stamp,
             )
@@ -591,6 +622,7 @@ def _apply_sale_side_effects(
     from datetime import date as date_cls
     from app.models.customer import CariMovement
     from app.models.product import Product, ProductVariant, StockMovement
+    from app.services.warehouse_stock import adjust_warehouse_balance
 
     mov_date = mov_date or date_cls.today()
 
@@ -613,11 +645,13 @@ def _apply_sale_side_effects(
             if not variant or variant.product_id != product.id:
                 continue
             before = int(variant.stock_qty or 0)
+            adjust_warehouse_balance(db, product, variant, line_wh := _line_warehouse(line, product), -qty, aggregate_before=before)
             after = before - qty  # masaüstü: eksiye düşebilir
             variant.stock_qty = after
         else:
             # varyantlı üründe varyantsız satır: ürün stokundan düş
             before = int(product.stock_qty or 0)
+            adjust_warehouse_balance(db, product, None, line_wh := _line_warehouse(line, product), -qty, aggregate_before=before)
             after = before - qty
             product.stock_qty = after
         stock_at = datetime.combine(mov_date, datetime.utcnow().time())
@@ -631,7 +665,7 @@ def _apply_sale_side_effects(
                 qty_after=after,
                 reason="sale",
                 note=_sale_stock_note(order, "Satış"),
-                warehouse=getattr(product, "warehouse", None) or "Ana Depo",
+                warehouse=line_wh,
                 created_by_user_id=user.id,
                 created_at=stock_at,
             )
@@ -662,8 +696,9 @@ def _apply_sale_side_effects(
 
 
 def _restore_stock_on_cancel(db: Session, order: Order, user: User) -> None:
-    """İptalde stok iadesi (direkt satış / perakende)."""
+    """İptalde stok iadesi (direkt satış / perakende) — satışın düşüldüğü depoya geri eklenir."""
     from app.models.product import Product, ProductVariant, StockMovement
+    from app.services.warehouse_stock import adjust_warehouse_balance
 
     for line in order.lines:
         if not line.product_id:
@@ -678,15 +713,18 @@ def _restore_stock_on_cancel(db: Session, order: Order, user: User) -> None:
         if qty <= 0:
             continue
         variant = None
+        line_wh = _line_warehouse(line, product)
         if line.variant_id:
             variant = db.get(ProductVariant, line.variant_id)
             if not variant or variant.product_id != product.id:
                 continue
             before = int(variant.stock_qty or 0)
+            adjust_warehouse_balance(db, product, variant, line_wh, qty, aggregate_before=before)
             after = before + qty
             variant.stock_qty = after
         else:
             before = int(product.stock_qty or 0)
+            adjust_warehouse_balance(db, product, None, line_wh, qty, aggregate_before=before)
             after = before + qty
             product.stock_qty = after
         db.add(
@@ -699,7 +737,7 @@ def _restore_stock_on_cancel(db: Session, order: Order, user: User) -> None:
                 qty_after=after,
                 reason="sale_cancel",
                 note=_sale_stock_note(order, "İptal iade"),
-                warehouse=getattr(product, "warehouse", None) or "Ana Depo",
+                warehouse=line_wh,
                 created_by_user_id=user.id,
             )
         )
@@ -1184,7 +1222,11 @@ def update_order(
             def model_dump(self):
                 return self._d
 
-        _replace_lines(order, [_Line(l) for l in lines])
+        # exclude_unset: depo gönderilmediyse önceki satırın deposu korunur
+        _replace_lines(
+            order,
+            [_Line(l.model_dump(exclude_unset=True)) for l in (payload.lines or [])],
+        )
     elif disc_in:
         _recompute_total(order)
 

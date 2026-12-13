@@ -813,6 +813,11 @@ export type PurchaseLine = {
   tax_rate?: number;
   /** Satırın KDV tutarı */
   tax_amount?: number;
+  /** Girilen (belgenin KDV moduna göre) birim fiyat / indirim */
+  entered_unit_cost?: number | null;
+  entered_discount?: number | null;
+  /** Elle girilen satır tutarı (belgenin KDV moduna göre) */
+  manual_total?: number | null;
   product_name?: string | null;
   variant_name?: string | null;
 };
@@ -837,6 +842,8 @@ export type PurchaseListItem = {
   notes?: string | null;
   /** Bedelsiz (0 TL) alış — stok artar, para hareketi yok */
   is_free?: boolean;
+  /** Girilen alış fiyatları KDV dahil mi */
+  prices_include_tax?: boolean;
   created_at: string;
 };
 

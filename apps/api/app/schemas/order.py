@@ -30,6 +30,8 @@ class OrderLineBase(BaseModel):
     line_note: str | None = Field(default=None, max_length=2000)
     # KDV oranı (%) — satır KDV'si genel indirim payı düşülmüş net üzerinden hesaplanır
     tax_rate: Decimal = Field(default=Decimal("0"), ge=0, le=100)
+    # Satır deposu (boş / gönderilmezse: düzenlemede önceki satırın deposu, yoksa ürünün deposu)
+    warehouse: str | None = Field(default=None, max_length=100)
 
 
 class OrderLineCreate(OrderLineBase):

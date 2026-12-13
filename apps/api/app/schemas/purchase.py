@@ -18,6 +18,9 @@ class PurchaseLineIn(BaseModel):
     tax_rate: Decimal | None = Field(default=None, ge=0, le=100)
     # Elle KDV tutarı (eski kayıtlarda dağıtılmış başlık KDV'si); verilirse orandan hesaplanmaz
     tax_amount: Decimal | None = Field(default=None, ge=0)
+    # Elle girilen satır tutarı (belgenin KDV moduna göre: KDV dahil modda KDV dahil tutar).
+    # Verilirse satır neti (KDV hariç) bundan hesaplanır; birim fiyat buna göre geri hesaplanır.
+    manual_total: Decimal | None = Field(default=None, ge=0)
 
 
 class PurchaseLineOut(BaseModel):
@@ -32,6 +35,9 @@ class PurchaseLineOut(BaseModel):
     discount_amount: Decimal = Decimal("0")
     tax_rate: Decimal = Decimal("0")
     tax_amount: Decimal = Decimal("0")
+    entered_unit_cost: Decimal | None = None
+    entered_discount: Decimal | None = None
+    manual_total: Decimal | None = None
     product_name: str | None = None
     variant_name: str | None = None
 
@@ -52,6 +58,8 @@ class PurchaseCreate(BaseModel):
     confirm: bool = False
     # Bedelsiz (0 TL) alış — satır alış fiyatları 0'a çekilir, tedarikçi cari borcu yazılmaz, stok artar
     is_free: bool = False
+    # Girilen fiyatlar KDV dahil mi
+    prices_include_tax: bool = False
 
 
 class PurchaseUpdate(BaseModel):
@@ -65,6 +73,7 @@ class PurchaseUpdate(BaseModel):
     discount_value: Decimal | None = Field(default=None, ge=0)
     lines: list[PurchaseLineIn] | None = None
     is_free: bool | None = None
+    prices_include_tax: bool | None = None
 
 
 class PurchaseListItem(BaseModel):
@@ -84,6 +93,7 @@ class PurchaseListItem(BaseModel):
     total_amount: Decimal
     notes: str | None = None
     is_free: bool = False
+    prices_include_tax: bool = False
     created_at: datetime
 
     model_config = {"from_attributes": True}

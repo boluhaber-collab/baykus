@@ -92,6 +92,10 @@ class Purchase(Base):
     total_amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0"))
     # Bedelsiz (0 TL) alış: stok artar, kasa/banka/tedarikçi cari para hareketi yazılmaz
     is_free: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", nullable=False)
+    # Girilen alış fiyatları / indirimler / elle tutarlar KDV dahil mi
+    prices_include_tax: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="0", nullable=False
+    )
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime)
     created_by_user_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL")
@@ -135,6 +139,11 @@ class PurchaseLine(Base):
     tax_amount: Mapped[Decimal] = mapped_column(
         Numeric(12, 2), default=Decimal("0"), nullable=False, server_default="0"
     )
+    # Kullanıcının girdiği değerler (belgenin KDV moduna göre) — düzenlemede aynen yüklenir
+    entered_unit_cost: Mapped[Decimal | None] = mapped_column(Numeric(14, 4), nullable=True)
+    entered_discount: Mapped[Decimal | None] = mapped_column(Numeric(14, 4), nullable=True)
+    # Elle girilen satır tutarı (belgenin KDV moduna göre)
+    manual_total: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
 
     purchase: Mapped[Purchase] = relationship(back_populates="lines")
     product = relationship("Product", lazy="joined")
