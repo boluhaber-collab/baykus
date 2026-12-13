@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session, joinedload
 from app.core.deps import get_db, require_roles
 from app.models.product import DEFAULT_WAREHOUSE, Product, ProductVariant, StockMovement
 from app.models.supplier import Purchase, PurchaseLine, Supplier, SupplierMovement
+from app.services.warehouse_stock import adjust_warehouse_balance, clean_warehouse, product_home_warehouse
 from app.models.user import User
 from app.schemas.purchase import (
     PurchaseCreate,
@@ -228,6 +229,7 @@ def _build_lines(
                 entered_unit_cost=entered_cost,
                 entered_discount=entered_disc,
                 manual_total=manual_total,
+                warehouse=clean_warehouse(getattr(row, "warehouse", None)),
             )
         )
     return built, subtotal, rate_mode, manual, incl_targets
@@ -296,6 +298,11 @@ def _apply_totals(
     purchase.total_amount = subtotal - disc + tax
 
 
+def _line_warehouse(line: PurchaseLine, product: Product) -> str:
+    """Alış satırının deposu: satırdaki depo, yoksa ürünün ana deposu (varsayılan Ana Depo)."""
+    return clean_warehouse(getattr(line, "warehouse", None)) or product_home_warehouse(product)
+
+
 def _apply_stock_delta(
     db: Session,
     purchase: Purchase,
@@ -324,6 +331,10 @@ def _apply_stock_delta(
             after = before + qty_int if increase else before - qty_int
             variant.stock_qty = after
             product.stock_qty = sum(v.stock_qty for v in product.variants)
+            line_wh = _line_warehouse(line, product)
+            adjust_warehouse_balance(
+                db, product, variant, line_wh, qty_int if increase else -qty_int, aggregate_before=before
+            )
             stock_at = datetime.combine(purchase.purchase_date, datetime.utcnow().time())
             db.add(
                 StockMovement(
@@ -335,7 +346,7 @@ def _apply_stock_delta(
                     qty_after=after,
                     reason=reason,
                     note=f"{note_prefix}{purchase.purchase_number}: {line.description}",
-                    warehouse=product.warehouse or DEFAULT_WAREHOUSE,
+                    warehouse=line_wh,
                     created_by_user_id=user_id,
                     created_at=stock_at,
                 )
@@ -349,6 +360,10 @@ def _apply_stock_delta(
             before = product.stock_qty or 0
             after = before + qty_int if increase else before - qty_int
             product.stock_qty = after
+            line_wh = _line_warehouse(line, product)
+            adjust_warehouse_balance(
+                db, product, None, line_wh, qty_int if increase else -qty_int, aggregate_before=before
+            )
             stock_at = datetime.combine(purchase.purchase_date, datetime.utcnow().time())
             db.add(
                 StockMovement(
@@ -360,16 +375,16 @@ def _apply_stock_delta(
                     qty_after=after,
                     reason=reason,
                     note=f"{note_prefix}{purchase.purchase_number}: {line.description}",
-                    warehouse=product.warehouse or DEFAULT_WAREHOUSE,
+                    warehouse=line_wh,
                     created_by_user_id=user_id,
                     created_at=stock_at,
                 )
             )
 
 
-def _purchase_stock_map(db: Session, purchase: Purchase) -> dict[tuple[int, int | None], int]:
+def _purchase_stock_map(db: Session, purchase: Purchase) -> dict[tuple[int, int | None, str], int]:
     """Alış satırlarının stok etkisi: (ürün, varyant|None) → adet. _apply_stock_delta ile aynı kurallar."""
-    out: dict[tuple[int, int | None], int] = {}
+    out: dict[tuple[int, int | None, str], int] = {}
     for line in purchase.lines or []:
         qty_int = int(line.quantity or 0)
         if qty_int <= 0:
@@ -381,14 +396,14 @@ def _purchase_stock_map(db: Session, purchase: Purchase) -> dict[tuple[int, int 
             product = db.get(Product, variant.product_id)
             if not product or product.product_type == "hizmet":
                 continue
-            key = (product.id, variant.id)
+            key = (product.id, variant.id, _line_warehouse(line, product))
         elif line.product_id:
             product = db.get(Product, line.product_id)
             if not product or product.product_type == "hizmet":
                 continue
             if product.variants:
                 continue
-            key = (product.id, None)
+            key = (product.id, None, _line_warehouse(line, product))
         else:
             continue
         out[key] = out.get(key, 0) + qty_int
@@ -399,18 +414,18 @@ def _apply_purchase_stock_diff(
     db: Session,
     purchase: Purchase,
     user_id: int | None,
-    old_map: dict[tuple[int, int | None], int],
-    new_map: dict[tuple[int, int | None], int],
+    old_map: dict[tuple[int, int | None, str], int],
+    new_map: dict[tuple[int, int | None, str], int],
 ) -> int:
     """Onaylı alış düzenlemesinde stok farkını tek hareketle yazar (değişmeyen satır → hareket yok)."""
     written = 0
     stock_at = datetime.combine(purchase.purchase_date, datetime.utcnow().time())
     label = _stock_label(purchase, "Alış düzenleme (fark) ")
-    for key in sorted(set(old_map) | set(new_map), key=lambda k: (k[0], k[1] or 0)):
+    for key in sorted(set(old_map) | set(new_map), key=lambda k: (k[0], k[1] or 0, k[2])):
         delta = int(new_map.get(key, 0)) - int(old_map.get(key, 0))  # >0 → daha çok alındı → stok↑
         if delta == 0:
             continue
-        pid, vid = key
+        pid, vid, wh = key
         product = db.get(Product, pid)
         if not product:
             continue
@@ -421,6 +436,7 @@ def _apply_purchase_stock_diff(
         target.stock_qty = after
         if variant is not None:
             product.stock_qty = sum(int(v.stock_qty or 0) for v in product.variants)
+        adjust_warehouse_balance(db, product, variant, wh, delta, aggregate_before=before)
         db.add(
             StockMovement(
                 product_id=pid,
@@ -431,7 +447,7 @@ def _apply_purchase_stock_diff(
                 qty_after=after,
                 reason="purchase_edit_diff",
                 note=f"{label}{purchase.purchase_number}",
-                warehouse=product.warehouse or DEFAULT_WAREHOUSE,
+                warehouse=wh,
                 created_by_user_id=user_id,
                 created_at=stock_at,
             )
@@ -809,7 +825,7 @@ def update_purchase(
 
     free_in = data.pop("is_free", None)
     was_free = _is_free(purchase)
-    old_stock: dict[tuple[int, int | None], int] = {}
+    old_stock: dict[tuple[int, int | None, str], int] = {}
     if was_confirmed and lines_changing:
         # Düzenlemede stok farkı tek hareketle yazılır (aşağıda) — eski satırları geri alıp
         # yeniden girmek stok geçmişinde alışları çift gösteriyordu.
@@ -848,6 +864,15 @@ def update_purchase(
         lines_in = [PurchaseLineIn(**row) if isinstance(row, dict) else row for row in payload.lines or []]
         if not lines_in:
             raise HTTPException(status_code=400, detail="En az bir satır gerekli")
+        prev_wh: dict[tuple[int | None, int | None], list[str | None]] = {}
+        for old in purchase.lines:
+            prev_wh.setdefault((old.product_id, old.variant_id), []).append(getattr(old, "warehouse", None))
+        for row, raw in zip(lines_in, payload.lines or []):
+            sent = raw.get("warehouse") if isinstance(raw, dict) else getattr(raw, "model_fields_set", {"warehouse"})
+            has_wh = ("warehouse" in raw) if isinstance(raw, dict) else ("warehouse" in sent)
+            if not has_wh:
+                lst = prev_wh.get((row.product_id, row.variant_id)) or []
+                row.warehouse = lst.pop(0) if lst else None
         purchase.lines.clear()
         db.flush()
         built, _subtotal, rate_mode, manual, incl_targets = _build_lines(

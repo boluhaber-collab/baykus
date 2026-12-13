@@ -343,6 +343,26 @@ def list_movements(
     return [_movement_out(m) for m in rows]
 
 
+@router.get("/{supplier_id}/movements/{movement_id}/payment-detail")
+def movement_payment_detail(
+    supplier_id: int,
+    movement_id: int,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_roles(*READ_ROLES)),
+) -> dict:
+    """Ödeme hareketinin nasıl yapıldığı: ödeme şekli + kasa/banka hesabı."""
+    from app.services.payment_detail import build_payment_detail
+
+    m = (
+        db.query(SupplierMovement)
+        .filter(SupplierMovement.id == movement_id, SupplierMovement.supplier_id == supplier_id)
+        .first()
+    )
+    if not m:
+        raise HTTPException(status_code=404, detail="Hareket bulunamadı")
+    return build_payment_detail(db, party="supplier", movement=m)
+
+
 @router.post(
     "/{supplier_id}/movements",
     response_model=SupplierMovementOut,

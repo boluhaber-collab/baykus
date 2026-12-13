@@ -21,6 +21,8 @@ class PurchaseLineIn(BaseModel):
     # Elle girilen satır tutarı (belgenin KDV moduna göre: KDV dahil modda KDV dahil tutar).
     # Verilirse satır neti (KDV hariç) bundan hesaplanır; birim fiyat buna göre geri hesaplanır.
     manual_total: Decimal | None = Field(default=None, ge=0)
+    # Girilecek depo (boşsa ürünün ana deposu / Ana Depo)
+    warehouse: str | None = Field(default=None, max_length=100)
 
 
 class PurchaseLineOut(BaseModel):
@@ -38,6 +40,7 @@ class PurchaseLineOut(BaseModel):
     entered_unit_cost: Decimal | None = None
     entered_discount: Decimal | None = None
     manual_total: Decimal | None = None
+    warehouse: str | None = None
     product_name: str | None = None
     variant_name: str | None = None
 

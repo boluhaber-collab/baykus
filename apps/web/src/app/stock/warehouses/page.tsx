@@ -152,6 +152,38 @@ export default function WarehousesPage() {
     setMsg("");
   }
 
+  async function repairBalances() {
+    setError("");
+    setMsg("");
+    try {
+      const dry = await apiFetch<{ ok: boolean; fixed_items?: number; error?: string }>(
+        "/api/stock/warehouses/repair-balances?dry_run=true",
+        { method: "POST" },
+      );
+      if (!dry.ok) throw new Error(dry.error || "Kontrol başarısız");
+      if (!dry.fixed_items) {
+        setMsg("Depo bakiyeleri zaten toplam stokla uyumlu — düzeltilecek kayıt yok.");
+        return;
+      }
+      if (
+        !window.confirm(
+          dry.fixed_items +
+            " ürün/varyantın depo bakiyesi toplam stokla eşitlenecek (toplam stok adetleri değişmez; önce veritabanı yedeği alınır). Devam edilsin mi?",
+        )
+      )
+        return;
+      const res = await apiFetch<{ ok: boolean; fixed_items?: number; backup?: string; error?: string }>(
+        "/api/stock/warehouses/repair-balances",
+        { method: "POST" },
+      );
+      if (!res.ok) throw new Error(res.error || "Onarım başarısız");
+      setMsg("Depo bakiyeleri onarıldı: " + (res.fixed_items ?? 0) + " kayıt düzeltildi" + (res.backup ? " · yedek: " + res.backup : ""));
+      void load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Onarım hatası");
+    }
+  }
+
   async function doTransfer(e: FormEvent) {
     e.preventDefault();
     if (!selected || !pick) return;
@@ -208,6 +240,14 @@ export default function WarehousesPage() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 shadow-sm hover:bg-slate-50"
+            title="Depo bakiyelerini ürün/varyant toplam stoğuyla eşitler (toplam stok değişmez, yedek alınır)"
+            onClick={() => void repairBalances()}
+          >
+            Depo bakiyelerini onar
+          </button>
           <Link
             href={selected ? `/stock/count?warehouse=${selected.id}` : "/stock/count"}
             className="rounded-lg text-white px-4 py-2 text-sm font-bold shadow-sm"

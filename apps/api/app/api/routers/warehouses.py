@@ -317,6 +317,17 @@ def transfer_stock(
     )
 
 
+@router.post("/repair-balances")
+def repair_balances(
+    dry_run: bool = Query(default=False),
+    _: User = Depends(require_roles("admin")),
+) -> dict:
+    """Depo bakiyelerini toplam stokla eşitler (toplam stok adetlerine dokunmaz). Yedek + log alır."""
+    from app.services.depofix_repair import run_repair
+
+    return run_repair(dry_run=dry_run, force=True)
+
+
 @router.get("/{warehouse_id}", response_model=WarehouseOut)
 def get_warehouse(
     warehouse_id: int,

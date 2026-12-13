@@ -152,6 +152,16 @@ def _ensure_lookup_indexes() -> None:
     except Exception as _exc:
         print(f"[baykus] startup dupfix repair error: {_exc}", flush=True)
 
+    # Depo bakiyesi onarımı: depo toplamı = ürün/varyant toplam stoğu (yalnızca bir kez; yedek + log)
+    try:
+        from app.services.depofix_repair import run_startup_repair as _depofix
+
+        _dfr = _depofix()
+        if _dfr.get("fixed_items") or not _dfr.get("ok"):
+            print(f"[baykus] startup depofix repair: { {k: v for k, v in _dfr.items() if k != 'sample'} }", flush=True)
+    except Exception as _exc:
+        print(f"[baykus] startup depofix repair error: {_exc}", flush=True)
+
     # Virman: transfer bacakları tahsilat/ödeme olarak etiketlenmişse düzelt
     try:
         from app.services.transfer_labels import run_startup_migrate as _tr_migrate

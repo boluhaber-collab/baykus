@@ -32,6 +32,7 @@ import {
   belgeFromNote, detailFromBhNote, hareketLabel, isBhImportNote, mergeNotePreservingBh, sanitizeDisplayNote,
 } from "@/lib/bhNote";
 import { isBhSyncCode } from "@/lib/productLabel";
+import { PaymentDetail, paymentDetailPayload } from "@/lib/paymentDetail";
 import type { CariMovement, CustomerOrderBrief, OrderDetail } from "@/lib/api";
 
 type TabKey = "bilgi" | "hareketler" | "siparisler" | "notlar" | "whatsapp";
@@ -538,15 +539,11 @@ export default function CustomerDetailPage() {
         m.order_id ? { href: `/orders/${m.order_id}`, label: "Sipariş ekranına git" } : null
       }
       loadDetail={async (m) => {
-        const amt = Number(m.credit) > 0 ? Number(m.credit) : Number(m.debit);
-        if (!m.order_id) return detailFromBhNote(m.note, amt);
-        const order = await apiFetch<OrderDetail>(`/api/orders/${m.order_id}`);
-        const detail = linesFromOrder(order);
-        const fromNote = detailFromBhNote(m.note, amt);
-        return {
-          lines: (detail.lines && detail.lines.length ? detail.lines : fromNote.lines),
-          note: fromNote.note || detail.note || null,
-        };
+        // Önceki Tahsilatlar: ürün kalemleri değil, tahsilatın nasıl / hangi hesaba alındığı
+        const d = await apiFetch<PaymentDetail>(
+          "/api/customers/" + id + "/movements/" + m.id + "/payment-detail",
+        );
+        return paymentDetailPayload(d, "Satış No");
       }}
       columns={[
         {

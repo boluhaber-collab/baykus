@@ -20,6 +20,8 @@ export type ExpandLineItem = {
 
 export type ExpandDetailPayload = {
   lines?: ExpandLineItem[];
+  /** Etiket/değer çiftleri (ör. ödeme şekli, kasa/banka hesabı) — ürün kalemleri yerine gösterilir. */
+  facts?: { label: string; value: string }[];
   note?: string | null;
   userName?: string | null;
 };
@@ -113,6 +115,7 @@ function ExpandPanel({
   const loading = detail?.loading;
   const error = detail?.error;
   const lines = detail?.lines || [];
+  const facts = detail?.facts || [];
   const note = sanitizeDisplayNote(detail?.note ?? fallbackNote ?? "");
   const userName = decodeHtmlEntities(detail?.userName || "").trim();
   const showActions = Boolean(cta || onDelete || onEdit || deleteDisabledReason);
@@ -121,6 +124,16 @@ function ExpandPanel({
     <div className="bk-expand-panel">
       {loading && <div className="bk-expand-loading">Detay yükleniyor…</div>}
       {error && <div className="bk-expand-empty text-red-600">{error}</div>}
+      {!loading && !error && facts.length > 0 && (
+        <dl className="bk-expand-facts" style={{ display: "grid", gridTemplateColumns: "max-content 1fr", columnGap: 12, rowGap: 2, fontSize: 12, padding: "4px 0" }}>
+          {facts.map((f, i) => (
+            <Fragment key={i}>
+              <dt style={{ color: "#64748b", fontWeight: 600 }}>{f.label}</dt>
+              <dd style={{ margin: 0, color: "#0f172a" }}>{decodeHtmlEntities(f.value)}</dd>
+            </Fragment>
+          ))}
+        </dl>
+      )}
       {!loading && !error && lines.length > 0 && (
         <table className="bk-expand-lines">
           <thead>
@@ -141,7 +154,7 @@ function ExpandPanel({
           </tbody>
         </table>
       )}
-      {!loading && !error && lines.length === 0 && !note && (
+      {!loading && !error && lines.length === 0 && facts.length === 0 && !note && (
         <div className="bk-expand-empty">Kalem detayı yok</div>
       )}
       {(note || userName || showActions) && (
@@ -266,6 +279,7 @@ export default function ExpandableMovementTable<T extends { id: number | string 
           ...c,
           [key]: {
             lines: payload.lines || [],
+            facts: payload.facts || [],
             note: payload.note ?? null,
             userName: payload.userName ?? null,
             loading: false,

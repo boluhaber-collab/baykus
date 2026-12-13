@@ -13,6 +13,8 @@ _LINE_COLS = {
     "entered_discount": "NUMERIC(14, 4)",
     # Elle girilen satır tutarı (KDV moduna göre) — varsa satır neti bundan hesaplanır
     "manual_total": "NUMERIC(12, 2)",
+    # Satırın girileceği depo
+    "warehouse": "VARCHAR(100)",
 }
 _HEAD_COLS = {
     "discount_type": "VARCHAR(10) NOT NULL DEFAULT 'amount'",

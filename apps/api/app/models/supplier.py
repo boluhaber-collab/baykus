@@ -144,6 +144,8 @@ class PurchaseLine(Base):
     entered_discount: Mapped[Decimal | None] = mapped_column(Numeric(14, 4), nullable=True)
     # Elle girilen satır tutarı (belgenin KDV moduna göre)
     manual_total: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    # Satırın girileceği depo (boşsa ürünün ana deposu / Ana Depo)
+    warehouse: Mapped[str | None] = mapped_column(String(100), nullable=True)
 
     purchase: Mapped[Purchase] = relationship(back_populates="lines")
     product = relationship("Product", lazy="joined")

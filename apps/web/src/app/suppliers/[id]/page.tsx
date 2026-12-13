@@ -28,6 +28,7 @@ import {
   belgeFromNote, detailFromBhNote, hareketLabel, isBhImportNote, mergeNotePreservingBh, sanitizeDisplayNote,
 } from "@/lib/bhNote";
 import { isBhSyncCode } from "@/lib/productLabel";
+import { PaymentDetail, paymentDetailPayload } from "@/lib/paymentDetail";
 import type {
   PurchaseDetail,
   SupplierMovement,
@@ -455,15 +456,11 @@ export default function SupplierDetailPage() {
         m.purchase_id ? { href: `/purchases/${m.purchase_id}`, label: "Alış ekranına git" } : null
       }
       loadDetail={async (m) => {
-        const amt = Number(m.credit) > 0 ? Number(m.credit) : Number(m.debit);
-        if (!m.purchase_id) return detailFromBhNote(m.note, amt);
-        const purchase = await apiFetch<PurchaseDetail>(`/api/purchases/${m.purchase_id}`);
-        const detail = linesFromPurchase(purchase);
-        const fromNote = detailFromBhNote(m.note, amt);
-        return {
-          lines: (detail.lines && detail.lines.length ? detail.lines : fromNote.lines),
-          note: fromNote.note || detail.note || null,
-        };
+        // Önceki Ödemeler: ürün kalemleri değil, ödemenin nasıl / hangi hesaptan yapıldığı
+        const d = await apiFetch<PaymentDetail>(
+          "/api/suppliers/" + id + "/movements/" + m.id + "/payment-detail",
+        );
+        return paymentDetailPayload(d, "Alış No");
       }}
       columns={[
         {
