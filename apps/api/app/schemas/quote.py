@@ -1,5 +1,6 @@
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -17,6 +18,8 @@ class QuoteLineBase(BaseModel):
     unit_price: Decimal = Field(default=Decimal("0"), ge=0)
     discount_rate: Decimal = Field(default=Decimal("0"), ge=0, le=100)
     discount_amount: Decimal = Field(default=Decimal("0"), ge=0)
+    # KDV oranı (%) — 0: KDV'siz
+    tax_rate: Decimal = Field(default=Decimal("0"), ge=0, le=100)
 
 
 class QuoteLineCreate(QuoteLineBase):
@@ -37,6 +40,11 @@ class QuoteCreate(BaseModel):
     notes: str | None = None
     valid_until: date | None = None
     discount_amount: Decimal = Field(default=Decimal("0"), ge=0)
+    # Cari hesabı olmayan kişi için elle müşteri (customer_id boşken)
+    manual_name: str | None = Field(default=None, max_length=255)
+    manual_phone: str | None = Field(default=None, max_length=50)
+    manual_email: str | None = Field(default=None, max_length=255)
+    manual_address: str | None = None
     lines: list[QuoteLineCreate] = Field(default_factory=list, min_length=1)
 
     @field_validator("status")
@@ -54,6 +62,10 @@ class QuoteUpdate(BaseModel):
     notes: str | None = None
     valid_until: date | None = None
     discount_amount: Decimal | None = Field(default=None, ge=0)
+    manual_name: str | None = Field(default=None, max_length=255)
+    manual_phone: str | None = Field(default=None, max_length=50)
+    manual_email: str | None = Field(default=None, max_length=255)
+    manual_address: str | None = None
     lines: list[QuoteLineCreate] | None = None
 
     @field_validator("status")
@@ -69,7 +81,17 @@ class QuoteListItem(BaseModel):
     quote_number: str
     customer_id: int | None
     customer_name: str | None = None
+    customer_phone: str | None = None
+    customer_email: str | None = None
+    customer_address: str | None = None
+    is_manual_customer: bool = False
+    manual_name: str | None = None
+    manual_phone: str | None = None
+    manual_email: str | None = None
+    manual_address: str | None = None
     status: str
+    subtotal: Decimal = Decimal("0")
+    tax_amount: Decimal = Decimal("0")
     total_amount: Decimal
     discount_amount: Decimal
     valid_until: date | None = None
@@ -84,6 +106,12 @@ class QuoteListItem(BaseModel):
 
 class QuoteOut(QuoteListItem):
     lines: list[QuoteLineOut] = []
+
+
+class QuoteConvertIn(BaseModel):
+    """Elle müşterili teklif dönüşümü: customer = müşteri kartı oluştur, retail = müşterisiz (perakende) satış."""
+
+    mode: Literal["customer", "retail"] | None = None
 
 
 class QuoteConvertOut(BaseModel):

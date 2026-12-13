@@ -502,7 +502,7 @@ def _new_doc() -> tuple[BytesIO, pdf_canvas.Canvas, float, float]:
 # ---------------------------------------------------------------------------
 
 
-def build_quote_pdf(quote: Any, settings: dict[str, str]) -> bytes:
+def build_quote_pdf(quote: Any, settings: dict[str, str], party: dict[str, str | None] | None = None) -> bytes:
     buf, c, width, height = _new_doc()
     settings = settings or {}
     alt = _alt_baslik_from_settings(settings)
@@ -516,19 +516,31 @@ def build_quote_pdf(quote: Any, settings: dict[str, str]) -> bytes:
     form_basligi = (settings.get("teklif_sablon_baslik") or "Teklif Formu").strip() or "Teklif Formu"
     y = pdf_modern_baslik(c, width, height, form_basligi, alt, settings, logo_goster=logo_goster)
 
-    cust = getattr(getattr(quote, "customer", None), "name", None) or "—"
-    phone = getattr(getattr(quote, "customer", None), "phone", None) or ""
-    bilgiler = [
+    if party is None:
+        cu = getattr(quote, "customer", None)
+        party = {
+            "name": getattr(cu, "name", None) or getattr(quote, "manual_name", None),
+            "phone": getattr(cu, "phone", None) or getattr(quote, "manual_phone", None),
+            "email": getattr(cu, "email", None) or getattr(quote, "manual_email", None),
+            "address": getattr(cu, "address", None) or getattr(quote, "manual_address", None),
+        }
+    cust = party.get("name") or "—"
+    phone = party.get("phone") or ""
+    sol = [
         ("No", str(quote.quote_number)),
-        ("Belge Tipi", "Teklif"),
-        ("Tarih", quote.created_at.strftime("%d.%m.%Y %H:%M") if quote.created_at else "—"),
-        ("Müşteri", str(cust)),
-        ("Telefon", str(phone or "—")),
+        ("Tarih", quote.created_at.strftime("%d.%m.%Y") if quote.created_at else "—"),
         ("Geçerlilik", _date_tr(quote.valid_until)),
         ("Durum", str(quote.status or "—")),
     ]
-    y = _info_boxes_two_col(c, y, bilgiler, per_col=4)
+    sag = [("Müşteri", str(cust)), ("Telefon", str(phone or "—"))]
+    if party.get("email"):
+        sag.append(("E-posta", str(party["email"])))
+    if party.get("address"):
+        adr = str(party["address"]).replace("\n", " ")
+        sag.append(("Adres", adr[:60] + ("…" if len(adr) > 60 else "")))
+    y = _info_boxes_two_col(c, y, sol + sag[: len(sol)], per_col=len(sol))
 
+    has_tax = any(Decimal(str(getattr(l, "tax_rate", 0) or 0)) > 0 for l in (quote.lines or []))
     satirlar: list[list[Any]] = []
     for line in quote.lines or []:
         urun = _s(line.description)
@@ -538,7 +550,12 @@ def build_quote_pdf(quote: Any, settings: dict[str, str]) -> bytes:
                 detaylar.append(f"{alan}: {_s(val)}")
         if detaylar:
             urun = f"{urun} ({', '.join(detaylar)})"
-        satirlar.append([urun, _qty(line.quantity), _money(line.unit_price), _money(line.line_total)])
+        row = [urun, _qty(line.quantity), _money(line.unit_price)]
+        if has_tax:
+            rate = Decimal(str(getattr(line, "tax_rate", 0) or 0))
+            row.append(f"%{rate.normalize():f}" if rate > 0 else "—")
+        row.append(_money(line.line_total))
+        satirlar.append(row)
 
     y, sayfa_no = pdf_excel_tablo(
         c,
@@ -546,9 +563,9 @@ def build_quote_pdf(quote: Any, settings: dict[str, str]) -> bytes:
         height,
         y,
         "Ürünler",
-        ["Ürün", "Adet", "Birim Fiyat", "Toplam"],
+        ["Ürün", "Adet", "Birim Fiyat", "KDV", "Toplam (KDV Hariç)"] if has_tax else ["Ürün", "Adet", "Birim Fiyat", "Toplam"],
         satirlar,
-        oranlar=[5.5, 1.0, 1.6, 1.6],
+        oranlar=[4.6, 0.9, 1.5, 0.9, 1.8] if has_tax else [5.5, 1.0, 1.6, 1.6],
         sayfa_baslik=form_basligi,
         alt_baslik=alt,
         settings=settings,
@@ -556,18 +573,29 @@ def build_quote_pdf(quote: Any, settings: dict[str, str]) -> bytes:
 
     ara = sum((Decimal(str(getattr(l, "line_total", 0) or 0)) for l in (quote.lines or [])), Decimal("0"))
     iskonto = Decimal(str(quote.discount_amount or 0))
-    genel = Decimal(str(quote.total_amount or (ara - iskonto)))
+    kdv = Decimal(str(getattr(quote, "tax_amount", 0) or 0))
+    genel = Decimal(str(quote.total_amount or (ara - iskonto + kdv)))
 
     y, sayfa_no = _ensure_space(c, width, height, y, 5.2 * cm, sayfa_no, form_basligi, alt, settings)
+    kutular = [("Ara Toplam", _money(ara)), ("İskonto", _money(iskonto))]
+    if has_tax:
+        kutular.append(("KDV Matrahı", _money(ara - iskonto)))
+        kutular.append(("Hesaplanan KDV", _money(kdv)))
     y = _totals_boxes(
         c,
         y,
-        [("Ara Toplam", _money(ara)), ("İskonto", _money(iskonto))],
-        genel=("Genel Toplam", _money(genel)),
+        kutular,
+        genel=("Genel Toplam (KDV Dahil)" if has_tax else "Genel Toplam", _money(genel)),
     )
 
+    font = pdf_font_ayarla()
+    c.setFont(font, 9)
+    if quote.valid_until:
+        y, sayfa_no = _ensure_space(c, width, height, y, 2.0 * cm, sayfa_no, form_basligi, alt, settings)
+        c.drawString(1.4 * cm, y, f"Bu teklif {_date_tr(quote.valid_until)} tarihine kadar geçerlidir.")
+        y -= 0.55 * cm
+
     if quote.notes:
-        font = pdf_font_ayarla()
         c.setFont(font, 9)
         c.drawString(1.4 * cm, y, "Not:")
         y -= 0.45 * cm

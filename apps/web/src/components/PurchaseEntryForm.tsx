@@ -103,6 +103,12 @@ export default function PurchaseEntryForm({ presetSupplier = "", editId = null }
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [bedelsiz, setBedelsiz] = useState(false);
+  const [depoAdlari, setDepoAdlari] = useState<string[]>(["Ana Depo"]);
+  useEffect(() => {
+    apiFetch<{ name: string }[]>("/api/stock/warehouses?active=true")
+      .then((w) => w.length && setDepoAdlari(w.map((x) => x.name)))
+      .catch(() => undefined);
+  }, []);
   const bedelsizPrices = useBedelsizPrices<Line>(lines, setLines, ["birim", "indirim"]);
   /** Girilen alış fiyatları / indirimler / elle tutarlar KDV dahil mi */
   const [kdvDahil, setKdvDahil] = useState(false);
@@ -148,7 +154,7 @@ export default function PurchaseEntryForm({ presetSupplier = "", editId = null }
           urun: l.product_name || l.description,
           secenek: l.variant_name || "",
           variants: [],
-          depo: "Ana Depo",
+          depo: l.warehouse || "",
           miktar: String(Number(l.quantity)),
           birim:
             l.entered_unit_cost != null
@@ -383,6 +389,8 @@ export default function PurchaseEntryForm({ presetSupplier = "", editId = null }
         product_id: l.product_id,
         variant_id: l.variant_id,
         line_note: l.not.trim() || null,
+        // Stok girilecek depo (boşsa sunucu ürünün ana deposunu / Ana Depo'yu kullanır)
+        warehouse: l.depo.trim() || null,
       };
     });
     const tax = calc.tax;
@@ -708,11 +716,19 @@ export default function PurchaseEntryForm({ presetSupplier = "", editId = null }
                       )}
                     </td>
                     <td>
-                      <input
-                        className="bk-input py-0.5 w-20"
+                      <select
+                        className="bk-input py-0.5 w-28"
                         value={l.depo}
+                        title="Alınan stok bu depoya girer"
                         onChange={(e) => updateLine(l.key, { depo: e.target.value })}
-                      />
+                      >
+                        <option value="">Ürün deposu</option>
+                        {[...new Set([...depoAdlari, l.depo].filter(Boolean))].map((d) => (
+                          <option key={d} value={d}>
+                            {d}
+                          </option>
+                        ))}
+                      </select>
                     </td>
                     <td>
                       <input inputMode="decimal" className={`${numCls} w-16`} value={l.miktar} onChange={(e) => updateQtyOrDiscount(l.key, { miktar: e.target.value })} />

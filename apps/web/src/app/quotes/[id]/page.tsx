@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { FormEvent, useCallback, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import {
   AppSettings,
   Customer,
@@ -10,11 +10,15 @@ import {
   QuoteDetail,
   QUOTE_STATUSES,
   apiFetch,
-  downloadPdf,
   formatMoney,
   quoteStatusBadgeClass,
 } from "@/lib/api";
 import LiveSearchSelect, { useCustomerSearch, useProductSearch } from "@/components/LiveSearchSelect";
+import ManualCustomerFields, { EMPTY_MANUAL, ManualCustomer } from "@/components/ManualCustomerFields";
+import QuotePdfActions from "@/components/QuotePdfActions";
+import ConvertQuoteModal, { ConvertMode } from "@/components/ConvertQuoteModal";
+import { computeInvoice, formatRate, parseNum } from "@/lib/invoiceTotals";
+import { formatTrDate } from "@/lib/dates";
 
 type EditLine = {
   key: string;
@@ -25,6 +29,7 @@ type EditLine = {
   color: string;
   print_type: string;
   unit_price: string;
+  tax_rate: string;
 };
 
 function toEditLines(quote: QuoteDetail): EditLine[] {
@@ -37,6 +42,7 @@ function toEditLines(quote: QuoteDetail): EditLine[] {
     color: l.color || "",
     print_type: l.print_type || "",
     unit_price: String(l.unit_price ?? 0),
+    tax_rate: String(l.tax_rate ?? 0),
   }));
 }
 
@@ -50,6 +56,7 @@ function emptyLine(): EditLine {
     color: "",
     print_type: "",
     unit_price: "0",
+    tax_rate: "0",
   };
 }
 
@@ -66,6 +73,9 @@ export default function QuoteDetailPage() {
   const customerSearch = useCustomerSearch(customers, setCustomers);
   const productSearch = useProductSearch(products, setProducts);
   const [customerId, setCustomerId] = useState("");
+  const [manualMode, setManualMode] = useState(false);
+  const [manual, setManual] = useState<ManualCustomer>({ ...EMPTY_MANUAL });
+  const [showConvert, setShowConvert] = useState(false);
   const [status, setStatus] = useState("Taslak");
   const [notes, setNotes] = useState("");
   const [validUntil, setValidUntil] = useState("");
@@ -79,6 +89,13 @@ export default function QuoteDetailPage() {
       const data = await apiFetch<QuoteDetail>(`/api/quotes/${id}`);
       setQuote(data);
       setCustomerId(data.customer_id != null ? String(data.customer_id) : "");
+      setManualMode(data.customer_id == null && Boolean(data.is_manual_customer));
+      setManual({
+        name: data.manual_name || "",
+        phone: data.manual_phone || "",
+        email: data.manual_email || "",
+        address: data.manual_address || "",
+      });
       setStatus(data.status);
       setNotes(data.notes || "");
       setValidUntil(data.valid_until ? String(data.valid_until).slice(0, 10) : "");
@@ -115,6 +132,13 @@ export default function QuoteDetailPage() {
   function startEdit() {
     if (!quote) return;
     setCustomerId(quote.customer_id != null ? String(quote.customer_id) : "");
+    setManualMode(quote.customer_id == null && Boolean(quote.is_manual_customer));
+    setManual({
+      name: quote.manual_name || "",
+      phone: quote.manual_phone || "",
+      email: quote.manual_email || "",
+      address: quote.manual_address || "",
+    });
     setStatus(quote.status);
     setNotes(quote.notes || "");
     setValidUntil(quote.valid_until ? String(quote.valid_until).slice(0, 10) : "");
@@ -144,6 +168,7 @@ export default function QuoteDetailPage() {
         color: l.color || null,
         print_type: l.print_type || null,
         unit_price: Number(l.unit_price) || 0,
+        tax_rate: Number(l.tax_rate) || 0,
         discount_rate: 0,
         discount_amount: 0,
       }));
@@ -151,12 +176,20 @@ export default function QuoteDetailPage() {
       setError("En az bir satır gerekli");
       return;
     }
+    if (manualMode && !manual.name.trim() && !manual.phone.trim()) {
+      setError("Manuel müşteri için en az Ad/Firma veya Telefon girin");
+      return;
+    }
     setBusy("save");
     try {
       const updated = await apiFetch<QuoteDetail>(`/api/quotes/${id}`, {
         method: "PUT",
         body: JSON.stringify({
-          customer_id: customerId ? Number(customerId) : null,
+          customer_id: !manualMode && customerId ? Number(customerId) : null,
+          manual_name: manualMode ? manual.name.trim() || null : null,
+          manual_phone: manualMode ? manual.phone.trim() || null : null,
+          manual_email: manualMode ? manual.email.trim() || null : null,
+          manual_address: manualMode ? manual.address.trim() || null : null,
           status,
           notes: notes || null,
           valid_until: validUntil || null,
@@ -173,17 +206,17 @@ export default function QuoteDetailPage() {
     }
   }
 
-  async function convert() {
-    if (!confirm("Teklifi siparişe dönüştürmek istiyor musunuz?")) return;
+  async function convert(mode?: ConvertMode) {
     setBusy("convert");
     setError("");
     try {
       const res = await apiFetch<{ order_id: number; order_number: string }>(
         `/api/quotes/${id}/convert`,
-        { method: "POST" },
+        { method: "POST", body: JSON.stringify(mode ? { mode } : {}) },
       );
+      setShowConvert(false);
       await load();
-      if (confirm(`Sipariş ${res.order_number} oluşturuldu. Siparişe gitmek ister misiniz?`)) {
+      if (confirm(`Satış ${res.order_number} oluşturuldu. Satışa gitmek ister misiniz?`)) {
         router.push(`/orders/${res.order_id}`);
       }
     } catch (e) {
@@ -194,7 +227,7 @@ export default function QuoteDetailPage() {
   }
 
   async function cancelQuote() {
-    if (!confirm("Teklifi reddedildi olarak işaretlensin mi?")) return;
+    if (!confirm("Bu teklif silinsin mi? (Liste dışına alınır, Reddedildi olarak işaretlenir.)")) return;
     setBusy("cancel");
     try {
       await apiFetch(`/api/quotes/${id}`, { method: "DELETE" });
@@ -206,16 +239,35 @@ export default function QuoteDetailPage() {
     }
   }
 
-  async function pdf() {
-    setBusy("pdf");
-    try {
-      await downloadPdf(`/api/quotes/${id}/pdf`, `${quote?.quote_number || "teklif"}.pdf`);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "PDF hatası");
-    } finally {
-      setBusy("");
+  // ?edit=1 → düzenleme modunda aç (listeden Düzenle)
+  const [autoEdit, setAutoEdit] = useState(false);
+  useEffect(() => {
+    if (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("edit") === "1") {
+      setAutoEdit(true);
     }
-  }
+  }, []);
+  useEffect(() => {
+    if (autoEdit && quote && !editing && !quote.is_cancelled && quote.status !== "Siparişe Dönüştü" && quote.status !== "Reddedildi") {
+      setAutoEdit(false);
+      startEdit();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoEdit, quote]);
+
+  const calc = useMemo(
+    () =>
+      computeInvoice(
+        lines.map((l) => ({
+          qty: Math.max(1, parseNum(l.quantity) || 1),
+          price: parseNum(l.unit_price),
+          discount: 0,
+          rate: parseNum(l.tax_rate),
+        })),
+        "amount",
+        parseNum(discount),
+      ),
+    [lines, discount],
+  );
 
   if (!quote && !error) return <div className="text-slate-500">Yükleniyor…</div>;
   if (!quote) {
@@ -252,10 +304,7 @@ export default function QuoteDetailPage() {
             </span>
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <button type="button" disabled={!!busy} onClick={pdf} className="rounded-lg border px-4 py-2 text-sm">
-            PDF İndir
-          </button>
+        <div className="flex flex-wrap gap-2 items-start">
           {canEdit && !editing && (
             <button
               type="button"
@@ -275,10 +324,10 @@ export default function QuoteDetailPage() {
             <button
               type="button"
               disabled={!!busy}
-              onClick={convert}
+              onClick={() => setShowConvert(true)}
               className="rounded-lg bg-emerald-600 text-white px-4 py-2 text-sm"
             >
-              Siparişe Dönüştür
+              Satışa Dönüştür
             </button>
           )}
           {canConvert && !editing && (
@@ -288,13 +337,34 @@ export default function QuoteDetailPage() {
               onClick={cancelQuote}
               className="rounded-lg border border-red-200 text-red-700 px-4 py-2 text-sm"
             >
-              Reddet / İptal
+              Sil
             </button>
           )}
         </div>
       </div>
 
+      <QuotePdfActions
+        className="mb-4"
+        quoteId={quote.id}
+        quoteNumber={quote.quote_number}
+        total={Number(quote.total_amount)}
+        validUntil={quote.valid_until}
+        defaultPhone={quote.customer_phone || quote.manual_phone || ""}
+        companyName={settings?.company_name || null}
+      />
+
       {error && <div className="mb-4 rounded-lg bg-red-50 text-red-700 px-4 py-2 text-sm">{error}</div>}
+
+      {showConvert && (
+        <ConvertQuoteModal
+          quoteNumber={quote.quote_number}
+          manualName={quote.manual_name}
+          isManual={quote.customer_id == null && Boolean(quote.is_manual_customer)}
+          busy={busy === "convert"}
+          onCancel={() => setShowConvert(false)}
+          onConfirm={(mode) => void convert(mode)}
+        />
+      )}
 
       {quote.converted_order_id && (
         <div className="mb-4 rounded-lg bg-violet-50 text-violet-800 px-4 py-2 text-sm">
@@ -308,18 +378,39 @@ export default function QuoteDetailPage() {
       {editing ? (
         <form onSubmit={saveEdit} className="space-y-4">
           <div className="grid md:grid-cols-2 gap-4 rounded-xl border bg-white p-4 shadow-sm">
-            <label className="text-sm">
-              <span className="text-slate-500">Müşteri Ara</span>
-              <LiveSearchSelect
-                className="mt-1"
-                value={customerId}
-                onChange={(id) => setCustomerId(id)}
-                options={customerSearch.options}
-                fetchMatches={customerSearch.fetchMatches}
-                placeholder="Ad / telefon / firma…"
-                inputClassName="mt-0 w-full rounded-lg border px-3 py-2 text-sm"
-              />
-            </label>
+            <div className="text-sm">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500">{manualMode ? "Manuel müşteri" : "Müşteri Ara"}</span>
+                <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={manualMode}
+                    onChange={(e) => {
+                      setManualMode(e.target.checked);
+                      if (e.target.checked) setCustomerId("");
+                    }}
+                  />
+                  Manuel müşteri (cari yok)
+                </label>
+              </div>
+              {manualMode ? (
+                <ManualCustomerFields
+                  value={manual}
+                  onChange={setManual}
+                  inputClassName="w-full rounded-lg border px-3 py-2 text-sm"
+                />
+              ) : (
+                <LiveSearchSelect
+                  className="mt-1"
+                  value={customerId}
+                  onChange={(id) => setCustomerId(id)}
+                  options={customerSearch.options}
+                  fetchMatches={customerSearch.fetchMatches}
+                  placeholder="Ad / telefon / firma…"
+                  inputClassName="mt-0 w-full rounded-lg border px-3 py-2 text-sm"
+                />
+              )}
+            </div>
             <label className="text-sm">
               <span className="text-slate-500">Durum</span>
               <select
@@ -434,6 +525,21 @@ export default function QuoteDetailPage() {
                   className="rounded-lg border px-2 py-1.5 text-sm"
                 />
                 <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step="0.01"
+                  placeholder="KDV %"
+                  title="KDV %"
+                  value={line.tax_rate}
+                  onChange={(e) =>
+                    setLines((prev) =>
+                      prev.map((l) => (l.key === line.key ? { ...l, tax_rate: e.target.value } : l)),
+                    )
+                  }
+                  className="rounded-lg border px-2 py-1.5 text-sm"
+                />
+                <input
                   placeholder="Beden"
                   value={line.size}
                   onChange={(e) =>
@@ -474,6 +580,18 @@ export default function QuoteDetailPage() {
             ))}
           </div>
 
+          <div className="rounded-xl border bg-white p-4 shadow-sm">
+            <h2 className="font-semibold text-sm mb-2">Genel Toplam</h2>
+            <div className="ml-auto max-w-sm space-y-1 text-sm tabular-nums">
+              <div className="flex justify-between"><span className="text-slate-500">Ara Toplam (KDV Hariç)</span><span>{formatMoney(calc.subtotal)}</span></div>
+              <div className="flex justify-between"><span className="text-slate-500">Toplam İskonto</span><span>{formatMoney(calc.generalDiscount)}</span></div>
+              {calc.taxByRate.map((t) => (
+                <div key={t.rate} className="flex justify-between"><span className="text-slate-500">KDV %{formatRate(t.rate)}</span><span>{formatMoney(t.amount)}</span></div>
+              ))}
+              <div className="flex justify-between border-t pt-1 font-bold text-base"><span>Genel Toplam (KDV Dahil)</span><span>{formatMoney(calc.total)}</span></div>
+            </div>
+          </div>
+
           <div className="flex gap-2">
             <button
               type="submit"
@@ -489,18 +607,51 @@ export default function QuoteDetailPage() {
         </form>
       ) : (
         <>
-          <div className="grid md:grid-cols-3 gap-4 mb-6">
+          {(quote.customer_name || quote.customer_phone) && (
+            <div className="mb-4 rounded-xl border bg-white p-4 shadow-sm text-sm grid sm:grid-cols-2 gap-x-6 gap-y-1">
+              <div>
+                <span className="text-xs text-slate-500">Müşteri: </span>
+                <strong>{quote.customer_name || "—"}</strong>
+                {quote.is_manual_customer && (
+                  <span className="ml-2 rounded bg-amber-100 text-amber-800 px-1.5 py-0.5 text-[10px]">Manuel · cari yok</span>
+                )}
+              </div>
+              <div>
+                <span className="text-xs text-slate-500">Telefon: </span>
+                {quote.customer_phone || "—"}
+              </div>
+              {quote.customer_email && (
+                <div>
+                  <span className="text-xs text-slate-500">E-posta: </span>
+                  {quote.customer_email}
+                </div>
+              )}
+              {quote.customer_address && (
+                <div>
+                  <span className="text-xs text-slate-500">Adres: </span>
+                  {quote.customer_address}
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="grid md:grid-cols-4 gap-4 mb-6">
             <div className="rounded-xl border bg-white p-4 shadow-sm">
-              <div className="text-xs text-slate-500">Toplam</div>
-              <div className="text-lg font-semibold">{formatMoney(Number(quote.total_amount))}</div>
+              <div className="text-xs text-slate-500">Ara Toplam (KDV Hariç)</div>
+              <div className="text-lg font-semibold">{formatMoney(Number(quote.subtotal ?? 0))}</div>
             </div>
             <div className="rounded-xl border bg-white p-4 shadow-sm">
               <div className="text-xs text-slate-500">İskonto</div>
               <div className="text-lg font-semibold">{formatMoney(Number(quote.discount_amount))}</div>
             </div>
             <div className="rounded-xl border bg-white p-4 shadow-sm">
-              <div className="text-xs text-slate-500">Geçerlilik</div>
-              <div className="text-lg font-semibold">{quote.valid_until || "—"}</div>
+              <div className="text-xs text-slate-500">KDV</div>
+              <div className="text-lg font-semibold">{formatMoney(Number(quote.tax_amount ?? 0))}</div>
+            </div>
+            <div className="rounded-xl border bg-white p-4 shadow-sm">
+              <div className="text-xs text-slate-500">Genel Toplam (KDV Dahil)</div>
+              <div className="text-lg font-semibold">{formatMoney(Number(quote.total_amount))}</div>
+              <div className="text-[11px] text-slate-500 mt-0.5">Geçerlilik: {quote.valid_until ? formatTrDate(quote.valid_until) : "—"}</div>
             </div>
           </div>
 
@@ -520,7 +671,8 @@ export default function QuoteDetailPage() {
                   <th className="px-4 py-3">Beden/Renk</th>
                   <th className="px-4 py-3">Baskı</th>
                   <th className="px-4 py-3">Birim</th>
-                  <th className="px-4 py-3">Tutar</th>
+                  <th className="px-4 py-3">KDV</th>
+                  <th className="px-4 py-3">Tutar (KDV Hariç)</th>
                 </tr>
               </thead>
               <tbody>
@@ -533,6 +685,7 @@ export default function QuoteDetailPage() {
                     </td>
                     <td className="px-4 py-3">{line.print_type || "—"}</td>
                     <td className="px-4 py-3 tabular-nums">{formatMoney(Number(line.unit_price))}</td>
+                    <td className="px-4 py-3 tabular-nums">{Number(line.tax_rate || 0) > 0 ? "%" + formatRate(Number(line.tax_rate)) : "—"}</td>
                     <td className="px-4 py-3 tabular-nums">
                       {formatMoney(Number(line.line_total || 0))}
                     </td>

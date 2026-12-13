@@ -5,6 +5,8 @@ import { useRouter } from "next/navigation";
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { apiFetch, AppSettings, Customer, Product, ProductPricingInfo, QUOTE_STATUSES, formatMoney } from "@/lib/api";
 import LiveSearchSelect, { useCustomerSearch, useProductSearch } from "@/components/LiveSearchSelect";
+import ManualCustomerFields, { EMPTY_MANUAL, ManualCustomer } from "@/components/ManualCustomerFields";
+import { computeInvoice, formatRate, parseNum } from "@/lib/invoiceTotals";
 
 type Line = {
   key: string;
@@ -15,6 +17,7 @@ type Line = {
   color: string;
   print_type: string;
   unit_price: string;
+  tax_rate: string;
   stock_qty?: number | null;
   is_critical?: boolean;
 };
@@ -29,6 +32,7 @@ function emptyLine(): Line {
     color: "",
     print_type: "",
     unit_price: "0",
+    tax_rate: "0",
     stock_qty: null,
     is_critical: false,
   };
@@ -41,6 +45,8 @@ export default function NewQuotePage() {
   const customerSearch = useCustomerSearch(customers, setCustomers);
   const productSearch = useProductSearch(products, setProducts);
   const [customerId, setCustomerId] = useState("");
+  const [manualMode, setManualMode] = useState(false);
+  const [manual, setManual] = useState<ManualCustomer>({ ...EMPTY_MANUAL });
   const [status, setStatus] = useState("Taslak");
   const [notes, setNotes] = useState("");
   const [validUntil, setValidUntil] = useState("");
@@ -69,6 +75,21 @@ export default function NewQuotePage() {
       .catch((e) => setError(e.message));
   }, []);
 
+  const calc = useMemo(
+    () =>
+      computeInvoice(
+        lines.map((l) => ({
+          qty: Math.max(1, parseNum(l.quantity) || 1),
+          price: parseNum(l.unit_price),
+          discount: 0,
+          rate: parseNum(l.tax_rate),
+        })),
+        "amount",
+        parseNum(discount),
+      ),
+    [lines, discount],
+  );
+
   function updateLine(key: string, patch: Partial<Line>) {
     setLines((prev) => prev.map((l) => (l.key === key ? { ...l, ...patch } : l)));
   }
@@ -86,6 +107,7 @@ export default function NewQuotePage() {
         color: l.color || null,
         print_type: l.print_type || null,
         unit_price: Number(l.unit_price) || 0,
+        tax_rate: Number(l.tax_rate) || 0,
         discount_rate: 0,
         discount_amount: 0,
       }));
@@ -93,12 +115,20 @@ export default function NewQuotePage() {
       setError("En az bir satır gerekli");
       return;
     }
+    if (manualMode && !manual.name.trim() && !manual.phone.trim()) {
+      setError("Manuel müşteri için en az Ad/Firma veya Telefon girin");
+      return;
+    }
     setBusy(true);
     try {
       const created = await apiFetch<{ id: number }>("/api/quotes", {
         method: "POST",
         body: JSON.stringify({
-          customer_id: customerId ? Number(customerId) : null,
+          customer_id: !manualMode && customerId ? Number(customerId) : null,
+          manual_name: manualMode ? manual.name.trim() || null : null,
+          manual_phone: manualMode ? manual.phone.trim() || null : null,
+          manual_email: manualMode ? manual.email.trim() || null : null,
+          manual_address: manualMode ? manual.address.trim() || null : null,
           status,
           notes: notes || null,
           valid_until: validUntil || null,
@@ -126,16 +156,33 @@ export default function NewQuotePage() {
       <form onSubmit={onSubmit} className="space-y-6">
         <div className="rounded-xl border bg-white p-5 shadow-sm grid md:grid-cols-2 gap-4">
           <div>
-            <label className="block text-xs text-baykus-muted mb-1">Müşteri Ara</label>
-            <LiveSearchSelect
-              value={customerId}
-              onChange={(id) => setCustomerId(id)}
-              options={customerSearch.options}
-              fetchMatches={customerSearch.fetchMatches}
-              placeholder="Ad / telefon / firma…"
-              inputClassName={input}
-            />
-            {selectedCustomer && (
+            <div className="flex items-center justify-between mb-1">
+              <label className="block text-xs text-baykus-muted">{manualMode ? "Manuel müşteri" : "Müşteri Ara"}</label>
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={manualMode}
+                  onChange={(e) => {
+                    setManualMode(e.target.checked);
+                    if (e.target.checked) setCustomerId("");
+                  }}
+                />
+                Manuel müşteri (cari yok)
+              </label>
+            </div>
+            {manualMode ? (
+              <ManualCustomerFields value={manual} onChange={setManual} inputClassName={input} />
+            ) : (
+              <LiveSearchSelect
+                value={customerId}
+                onChange={(id) => setCustomerId(id)}
+                options={customerSearch.options}
+                fetchMatches={customerSearch.fetchMatches}
+                placeholder="Ad / telefon / firma…"
+                inputClassName={input}
+              />
+            )}
+            {!manualMode && selectedCustomer && (
               <div className="mt-2 rounded-lg border border-baykus-line bg-baykus-bg px-3 py-2 text-xs space-y-1">
                 <div>
                   Telefon: <strong>{selectedCustomer.phone || "—"}</strong>
@@ -248,6 +295,10 @@ export default function NewQuotePage() {
                 <input className={input} type="number" min={0} step="0.01" value={line.unit_price} onChange={(e) => updateLine(line.key, { unit_price: e.target.value })} />
               </div>
               <div>
+                <label className="text-[10px] text-baykus-muted">KDV %</label>
+                <input className={input} type="number" min={0} max={100} step="0.01" value={line.tax_rate} onChange={(e) => updateLine(line.key, { tax_rate: e.target.value })} />
+              </div>
+              <div>
                 <label className="text-[10px] text-baykus-muted">Beden</label>
                 <input className={input} value={line.size} onChange={(e) => updateLine(line.key, { size: e.target.value })} />
               </div>
@@ -261,6 +312,18 @@ export default function NewQuotePage() {
               </div>
             </div>
           ))}
+        </div>
+
+        <div className="rounded-xl border bg-white p-5 shadow-sm">
+          <h2 className="font-semibold mb-2">Genel Toplam</h2>
+          <div className="ml-auto max-w-sm space-y-1 text-sm tabular-nums">
+            <div className="flex justify-between"><span className="text-baykus-muted">Ara Toplam (KDV Hariç)</span><span>{formatMoney(calc.subtotal)}</span></div>
+            <div className="flex justify-between"><span className="text-baykus-muted">Toplam İskonto</span><span>{formatMoney(calc.generalDiscount)}</span></div>
+            {calc.taxByRate.map((t) => (
+              <div key={t.rate} className="flex justify-between"><span className="text-baykus-muted">KDV %{formatRate(t.rate)}</span><span>{formatMoney(t.amount)}</span></div>
+            ))}
+            <div className="flex justify-between border-t pt-1 font-bold text-base"><span>Genel Toplam (KDV Dahil)</span><span>{formatMoney(calc.total)}</span></div>
+          </div>
         </div>
 
         {(settings?.teklif_sablon_sartlar_goster === "Evet" || settings?.teklif_sablon_kapanis) && (

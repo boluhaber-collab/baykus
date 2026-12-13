@@ -807,6 +807,7 @@ export type PurchaseLine = {
   unit_cost: number;
   line_total: number;
   line_note?: string | null;
+  warehouse?: string | null;
   /** Satır indirimi (₺) — unit_cost brüt birim fiyat */
   discount_amount?: number;
   /** KDV oranı (%) */
@@ -937,6 +938,7 @@ export type QuoteLine = {
   discount_rate?: number;
   discount_amount?: number;
   line_total?: number;
+  tax_rate?: number;
 };
 
 export type QuoteListItem = {
@@ -944,6 +946,16 @@ export type QuoteListItem = {
   quote_number: string;
   customer_id: number | null;
   customer_name?: string | null;
+  customer_phone?: string | null;
+  customer_email?: string | null;
+  customer_address?: string | null;
+  is_manual_customer?: boolean;
+  manual_name?: string | null;
+  manual_phone?: string | null;
+  manual_email?: string | null;
+  manual_address?: string | null;
+  subtotal?: number;
+  tax_amount?: number;
   status: string;
   total_amount: number;
   discount_amount: number;
@@ -1112,6 +1124,33 @@ export function quoteStatusBadgeClass(status: string): string {
 }
 
 /** Download PDF binary from an authenticated endpoint. */
+/** Kimlik doğrulamalı PDF'i Blob olarak getirir (yazdır / paylaş / kaydet için). */
+export async function fetchPdfBlob(path: string): Promise<Blob> {
+  const token = getToken();
+  const res = await fetch(`${API_URL}${path}`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (res.status === 401) {
+    clearToken();
+    if (typeof window !== "undefined") window.location.href = "/login";
+    throw new Error("Yetkisiz");
+  }
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    let message = `PDF hatası: ${res.status}`;
+    try {
+      const data = text ? JSON.parse(text) : {};
+      if (typeof data.detail === "string") message = data.detail;
+    } catch {
+      /* keep default */
+    }
+    throw new Error(message);
+  }
+  const blob = await res.blob();
+  if (!blob || blob.size === 0) throw new Error("PDF boş döndü");
+  return blob;
+}
+
 export async function downloadPdf(path: string, filename: string): Promise<void> {
   const token = getToken();
   const res = await fetch(`${API_URL}${path}`, {

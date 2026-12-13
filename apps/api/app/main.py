@@ -74,6 +74,16 @@ def _ensure_lookup_indexes() -> None:
     except Exception as _exc:
         print(f"[baykus] startup purchase tax migrate error: {_exc}", flush=True)
 
+    # Teklif: elle müşteri + satır KDV sütunları
+    try:
+        from app.services.quote_manual_migrate import run_startup_migrate as _q_migrate
+
+        _qr = _q_migrate()
+        if _qr.get("added") or not _qr.get("ok"):
+            print(f"[baykus] startup quote migrate: {_qr}", flush=True)
+    except Exception as _exc:
+        print(f"[baykus] startup quote migrate error: {_exc}", flush=True)
+
     # Direkt satış Sipariş Alındı → Teslim Edildi (satış faturası); status-only, no ledger re-post
     try:
         from app.services.direct_sale_invoice_migrate import run_startup_migrate

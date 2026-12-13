@@ -35,6 +35,14 @@ class Quote(Base):
         ForeignKey("orders.id", ondelete="SET NULL"), index=True
     )
     is_cancelled: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Cari hesabı olmayan kişi için elle girilen müşteri bilgileri (müşteri kaydı oluşturulmaz)
+    manual_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    manual_phone: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    manual_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    manual_address: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Fatura mantığı: ara toplam (KDV hariç net) ve KDV toplamı; total_amount = ara toplam − iskonto + KDV
+    subtotal: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=0, server_default="0")
+    tax_amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, default=datetime.utcnow, onupdate=datetime.utcnow
@@ -62,5 +70,7 @@ class QuoteLine(Base):
     discount_rate: Mapped[Decimal] = mapped_column(Numeric(5, 2), default=0)
     discount_amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=0)
     line_total: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=0)
+    # KDV oranı (%) — 0 ise KDV'siz satır
+    tax_rate: Mapped[Decimal] = mapped_column(Numeric(5, 2), default=0, server_default="0")
 
     quote: Mapped[Quote] = relationship(back_populates="lines")
