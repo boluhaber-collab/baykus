@@ -1166,3 +1166,9 @@ fieldset { min-width: 0; }
 .bk-entry-table td, .bk-entry-table th { padding-left: 0.4rem; padding-right: 0.4rem; }
 .bk-entry-table th, .bk-entry-table td { white-space: nowrap; }
 .bk-entry-table td.font-medium { white-space: normal; }
+
+/* Alış Gir ürün tablosu: Tutar sütunu (İndirim'den sonra) yatay kaydırma olmadan görünsün */
+.bk-alis-table td, .bk-alis-table th { padding-left: 0.25rem; padding-right: 0.25rem; }
+.bk-alis-table { min-width: 0; }
+.bk-alis-table .w-28 { width: 6rem; }
+.bk-alis-table select.w-24 { width: 5.25rem; }

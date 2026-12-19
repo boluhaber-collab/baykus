@@ -469,6 +469,20 @@ export default function PurchaseEntryForm({ presetSupplier = "", editId = null }
   }
 
   const numCls = "bk-input py-0.5 tabular-nums text-right";
+  /** Tıklayınca / odaklanınca mevcut değer seçilir; üstüne yazınca eski değer (örn. 0) kalmaz */
+  const selectOnFocus = {
+    onFocus: (e: React.FocusEvent<HTMLInputElement>) => e.currentTarget.select(),
+    onMouseUp: (e: React.MouseEvent<HTMLInputElement>) => {
+      const el = e.currentTarget;
+      if (el.dataset.bkSel === "1") return;
+      e.preventDefault();
+      el.select();
+      el.dataset.bkSel = "1";
+    },
+    onBlur: (e: React.FocusEvent<HTMLInputElement>) => {
+      delete e.currentTarget.dataset.bkSel;
+    },
+  };
 
   return (
     <div className="space-y-2">
@@ -658,21 +672,21 @@ export default function PurchaseEntryForm({ presetSupplier = "", editId = null }
           />
 
           <div className="bk-table-wrap bk-entry-table-wrap">
-            <table className="bk-table bk-entry-table">
+            <table className="bk-table bk-entry-table bk-alis-table">
               <thead>
                 <tr>
                   <th>Ürün</th>
                   <th>Seçenek</th>
                   <th>Depo</th>
                   <th className="text-right">Miktar</th>
-                  <th className="text-right">{kdvDahil ? "Alış Fiyatı (KDV Dahil)" : "Alış Fiyatı"}</th>
+                  <th className="text-right" title={kdvDahil ? "KDV dahil birim fiyat" : "KDV hariç birim fiyat"}>Alış Fiyatı{kdvDahil && <span className="block text-[9px] font-normal opacity-80">KDV dahil</span>}</th>
+                  <th className="text-right">İndirim ₺</th>
+                  <th className="text-right" title={kdvDahil ? "Miktar × Alış Fiyatı − İndirim (KDV dahil) — elle yazılabilir" : "Miktar × Alış Fiyatı − İndirim (KDV hariç) — elle yazılabilir"}>
+                    Tutar{kdvDahil && <span className="block text-[9px] font-normal opacity-80">KDV dahil</span>}
+                  </th>
                   <th className="text-right">KDV %</th>
                   <th className="text-right">KDV Tutarı</th>
-                  <th className="text-right">İndirim ₺</th>
                   <th>Açıklama</th>
-                  <th className="text-right" title={kdvDahil ? "Miktar × Alış Fiyatı − İndirim (KDV dahil) — elle yazılabilir" : "Miktar × Alış Fiyatı − İndirim (KDV hariç) — elle yazılabilir"}>
-                    {kdvDahil ? "Tutar (KDV Dahil)" : "Tutar"}
-                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -682,8 +696,8 @@ export default function PurchaseEntryForm({ presetSupplier = "", editId = null }
                     onClick={() => setSelectedKey(l.key)}
                     className={selectedKey === l.key ? "bg-sky-50" : ""}
                   >
-                    <td className="font-medium min-w-[9rem]">{l.urun}</td>
-                    <td className="min-w-[7rem]">
+                    <td className="font-medium min-w-[5.5rem]">{l.urun}</td>
+                    <td className="min-w-[5rem]">
                       {l.product_id && (l.variants.length > 0 || l.variant_id) ? (
                         <select
                           className="bk-input py-0.5"
@@ -717,7 +731,7 @@ export default function PurchaseEntryForm({ presetSupplier = "", editId = null }
                     </td>
                     <td>
                       <select
-                        className="bk-input py-0.5 w-28"
+                        className="bk-input py-0.5 w-24"
                         value={l.depo}
                         title="Alınan stok bu depoya girer"
                         onChange={(e) => updateLine(l.key, { depo: e.target.value })}
@@ -731,10 +745,28 @@ export default function PurchaseEntryForm({ presetSupplier = "", editId = null }
                       </select>
                     </td>
                     <td>
-                      <input inputMode="decimal" className={`${numCls} w-16`} value={l.miktar} onChange={(e) => updateQtyOrDiscount(l.key, { miktar: e.target.value })} />
+                      <input {...selectOnFocus} inputMode="decimal" className={`${numCls} w-16`} value={l.miktar} onChange={(e) => updateQtyOrDiscount(l.key, { miktar: e.target.value })} />
                     </td>
                     <td>
-                      <input inputMode="decimal" className={`${numCls} w-20 disabled:bg-slate-100`} value={l.birim} placeholder="0,00" disabled={bedelsiz} title={bedelsiz ? "Bedelsiz alış — fiyat 0" : kdvDahil ? "KDV dahil birim fiyat" : "KDV hariç birim fiyat"} onChange={(e) => updateLine(l.key, { birim: e.target.value, tutarManual: null })} />
+                      <input inputMode="decimal" className={`${numCls} w-20 disabled:bg-slate-100`} value={l.birim} placeholder="0,00" disabled={bedelsiz} {...selectOnFocus} title={bedelsiz ? "Bedelsiz alış — fiyat 0" : kdvDahil ? "KDV dahil birim fiyat" : "KDV hariç birim fiyat"} onChange={(e) => updateLine(l.key, { birim: e.target.value, tutarManual: null })} />
+                    </td>
+                    <td>
+                      <input {...selectOnFocus} inputMode="decimal" className={`${numCls} w-16`} value={l.indirim} disabled={bedelsiz} onChange={(e) => updateQtyOrDiscount(l.key, { indirim: e.target.value })} />
+                    </td>
+                    <td className="text-right">
+                      <input
+                        inputMode="decimal"
+                        className={`${numCls} w-[5.5rem] font-semibold ${l.tutarManual != null && l.tutarManual !== "" && !bedelsiz ? "border-amber-400 bg-amber-50" : ""}`}
+                        value={displayTotal(l, i)}
+                        disabled={bedelsiz}
+                        title={
+                          bedelsiz
+                            ? "Bedelsiz alış — tutar 0"
+                            : "Tutarı elle yazabilirsiniz; birim fiyat tutar / miktar olarak hesaplanır. Birim fiyatı değiştirirseniz tutar yeniden hesaplanır."
+                        }
+                        onChange={(e) => setManualTotal(l.key, e.target.value)}
+                        {...selectOnFocus}
+                      />
                     </td>
                     <td>
                       <input
@@ -749,30 +781,13 @@ export default function PurchaseEntryForm({ presetSupplier = "", editId = null }
                     <td className="tabular-nums whitespace-nowrap text-right text-baykus-muted">
                       {formatMoney(calc.lines[i]?.tax ?? 0)}
                     </td>
-                    <td>
-                      <input inputMode="decimal" className={`${numCls} w-16`} value={l.indirim} disabled={bedelsiz} onChange={(e) => updateQtyOrDiscount(l.key, { indirim: e.target.value })} />
-                    </td>
-                    <td className="min-w-[10rem]">
+                    <td className="min-w-[7rem]">
                       <input
                         className="bk-input py-0.5 w-full"
                         value={l.not}
                         placeholder="Örn. 45x60 ön baskı"
                         maxLength={2000}
                         onChange={(e) => updateLine(l.key, { not: e.target.value })}
-                      />
-                    </td>
-                    <td className="text-right">
-                      <input
-                        inputMode="decimal"
-                        className={`${numCls} w-24 font-medium ${l.tutarManual != null && l.tutarManual !== "" && !bedelsiz ? "border-amber-400 bg-amber-50" : ""}`}
-                        value={displayTotal(l, i)}
-                        disabled={bedelsiz}
-                        title={
-                          bedelsiz
-                            ? "Bedelsiz alış — tutar 0"
-                            : "Tutarı elle yazabilirsiniz; birim fiyat tutar / miktar olarak hesaplanır. Birim fiyatı değiştirirseniz tutar yeniden hesaplanır."
-                        }
-                        onChange={(e) => setManualTotal(l.key, e.target.value)}
                       />
                     </td>
                   </tr>
